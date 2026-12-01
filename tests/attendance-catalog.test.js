@@ -83,6 +83,29 @@ test('preview does not publish and tenant managers can only access their own cat
   }
 });
 
+test('technical follow-ups recognize information, details and specifications after installments', () => {
+  const catalog = { is_active: true, store, products: service.parseText(txt) };
+  for (const question of ['informações', 'detalhes', 'especificações', 'Me passa as especificações técnicas', 'Me conta mais']) {
+    const reply = service.respond(catalog, question, ['no cartão?', 'T8 500W', 'valor T8?']);
+    assert.match(reply.text, /^\*T8 500W\*\nEspecificações:\n• Motor 500W$/, question);
+  }
+  assert.match(service.respond(catalog, 'informações da Vitte 500W').text, /Lítio 48V 20Ah/);
+  assert.equal(service.respond(catalog, 'informações').text, 'Qual modelo você quer consultar?');
+  assert.match(service.respond(catalog, 'detalhes da T8 800W').text, /vendedor/);
+});
+
+test('modelos opens the paginated catalog and leaves named product questions intact', () => {
+  const products = service.parseText(txt);
+  const catalog = { is_active: true, store, products: [...products, ...Array.from({ length: 8 }, (_, i) => ({ ...products[0], name: `Extra ${i + 1}` }))] };
+  const reply = question => service.respond(catalog, question).text;
+  for (const question of ['Modelos?', 'Me manda os modelos', 'Quero ver modelos, por favor']) {
+    assert.equal(reply(question), reply('catálogo'));
+  }
+  assert.match(reply('modelos'), /catálogo página 2/);
+  assert.match(reply('modelos página 2'), /Extra 8/);
+  assert.equal(reply('valor da T8 500W'), '*T8 500W*\nÀ vista: R$ 4.499,99');
+});
+
 test('an incoming WhatsApp text gets the saved answer with AI disabled and no flow', async t => {
   reset();
   const jid = '5511999999999@s.whatsapp.net';
@@ -92,6 +115,14 @@ test('an incoming WhatsApp text gets the saved answer with AI disabled and no fl
   db.chat.push({ id: 'chat', remote_jid: jid, client_name: 'Cliente', client_phone: '5511999999999', company_id: 'one', instance_id: 'store', status: 'iniciada', ai_active: true, messages: [] });
   db.attendanceCatalog.push({ company_id: 'one', is_active: true, products: service.parseText(txt), store });
   const whatsapp = require('../src/services/whatsappService');
+  const { prisma } = require('./helpers/memory-prisma');
+  const findFirst = prisma.chat.findFirst;
+  t.mock.method(prisma.chat, 'findFirst', async args => {
+    const chat = await findFirst(args);
+    return chat && args.include?.messages
+      ? { ...chat, messages: db.message.filter(message => message.chat_id === chat.id) }
+      : chat;
+  });
   const ai = t.mock.method(require('../src/services/aiService'), 'runAiAttendant', async () => { throw new Error('AI called'); });
   const flow = t.mock.method(require('../src/services/flowService'), 'handleIncoming', async () => false);
   const dispatched = [];
@@ -111,6 +142,13 @@ test('an incoming WhatsApp text gets the saved answer with AI disabled and no fl
     assert.equal(dispatched.length, 1);
     assert.equal(dispatched[0][0], jid);
     assert.match(dispatched[0][1], /3\.499,99/);
+    db.settings[0].ai_enabled = true;
+    for (const followUp of ['no cartão?', 'informações', 'Especificações']) {
+      await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', followUp, null, 'store', 'one');
+    }
+    assert.equal(dispatched.length, 4);
+    assert.match(dispatched[1][1], /10x de R\$ 399,00/);
+    for (const [, message] of dispatched.slice(2)) assert.match(message, /Especificações:[\s\S]+Motor 500W/);
     assert.equal(ai.mock.callCount(), 0);
     assert.equal(flow.mock.callCount(), 0);
   } finally {

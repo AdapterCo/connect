@@ -85,8 +85,10 @@ function findMatches(products, words) {
   }) : [];
 }
 
-const QUERY_WORDS = /^(?:oi|ola|bom|boa|dia|noite|tarde|qual|quais|quanto|quantos|custa|preco|valor|fica|sai|seria|do|da|de|no|na|o|a|e|em|por|favor|quero|pode|gostaria|saber|sobre|tem|voces|me|diz|dizer|modelo|detalhes|ficha|tecnica|garantia|parcelas?|parcelad[oa]|parcelamento|cartao|credito|pix|vista|dinheiro|autonomia|bateria|motor|potencia|velocidade|carga|peso|suporta|cores|km|faz|anda|dura|como|funciona|especificacoes|informacoes|manda|mostra|ver|um|uma|dele|dela|ele|ela|esse|essa|desse|dessa)$/;
-const stripQuery = words => words.replace(/\b\d{1,2}\s*x\b/g, '').split(' ').filter(word => word && !QUERY_WORDS.test(word)).join(' ');
+const SPEC_WORD = /^(?:ficha|dados|caracteristicas?|informacao|informacoes|detalhes?|especificacao|especificacoes|autonomia|bateria|motor|potencia|velocidade|carga|cores)$/;
+const QUERY_WORDS = /^(?:oi|ola|bom|boa|dia|noite|tarde|qual|quais|quanto|quantos|custa|preco|valor|fica|sai|seria|do|da|de|no|na|o|a|os|as|e|em|por|favor|quero|pode|gostaria|saber|sobre|tem|voces|me|diz|dizer|fale|fala|passa|passar|envia|enviar|mais|modelo|produto|tecnic[oa]s?|garantia|parcelas?|parcelad[oa]|parcelamento|cartao|credito|pix|vista|dinheiro|peso|suporta|km|faz|anda|dura|como|funciona|manda|mostra|ver|um|uma|dele|dela|ele|ela|esse|essa|desse|dessa)$/;
+const MORE_DETAILS = /\b(?:fala|fale|conta|conte) mais\b/;
+const stripQuery = words => words.replace(MORE_DETAILS, '').replace(/\b\d{1,2}\s*x\b/g, '').split(' ').filter(word => word && !QUERY_WORDS.test(word) && !SPEC_WORD.test(word)).join(' ');
 const showPrice = product => product.cashCents == null ? '' : `À vista: ${money(product.cashCents)}`;
 const showList = items => items.map(product => `• ${product.name}${product.cashCents == null ? '' : ` — ${money(product.cashCents)} à vista`}`).join('\n');
 
@@ -102,8 +104,9 @@ function respond(catalog, input, previousMessages = []) {
   if (/\b(?:endereco|localizacao|onde fica|onde voces ficam|como chegar)\b/.test(words)) return { text: store.address || SELLER_INVITE };
   if (/\b(?:horario|que horas|a que horas|abre|fecha|funcionamento)\b/.test(words)) return { text: store.hours || SELLER_INVITE };
   if (/\b(?:formas? de pagamento|meios? de pagamento|como pagar|como posso pagar|aceita(?:m)? pix|aceita(?:m)? cartao)\b/.test(words)) return { text: store.payments || SELLER_INVITE };
-  const page = /^(?:mais (?:modelos|produtos)|catalogo pagina)\s+(\d{1,2})$/.exec(words);
-  if (page || /\b(?:catalogo|lista de produtos|quais produtos|quais modelos)\b/.test(words)) {
+  const page = /^(?:mais (?:modelos|produtos)|(?:catalogo|modelos) pagina)\s+(\d{1,2})$/.exec(words);
+  const models = /^(?:(?:me manda|me mostra|me envie|quero ver|pode mandar|pode me mostrar) )?(?:os )?modelos(?: por favor)?$/.test(words);
+  if (page || models || /\b(?:catalogo|lista de produtos|quais produtos|quais modelos)\b/.test(words)) {
     if (!products.length) return { text: SELLER_INVITE };
     const limit = 10;
     const offset = page ? (Math.max(1, Number(page[1])) - 1) * limit : 0;
@@ -121,7 +124,7 @@ function respond(catalog, input, previousMessages = []) {
 
   const parcel = /\b(?:parcelas?|parcelamento|parcelad[oa]|cartao|\d+\s*x)\b/.test(words);
   const warranty = /\bgarantia\b/.test(words);
-  const specs = /\b(?:autonomia|ficha|especificacoes|detalhes|bateria|motor|potencia|velocidade|carga|cores)\b/.test(words);
+  const specs = words.split(' ').some(word => SPEC_WORD.test(word)) || MORE_DETAILS.test(words);
   const price = /\b(?:preco|valor|quanto|custa|vista|pix)\b/.test(words);
   const query = stripQuery(words);
   let matches = findMatches(products, query);
@@ -148,8 +151,9 @@ function respond(catalog, input, previousMessages = []) {
   if (specs) {
     const requested = words.match(/\b(?:autonomia|bateria|motor|potencia|velocidade|cores)\b/)?.[0];
     const field = { autonomia: /\bautonomia\b/, bateria: /\b(?:bateria|litio|chumbo)\b/, motor: /\bmotor\b/, potencia: /\bmotor\b/, velocidade: /\bvelocidade\b|\d+ km h\b/, cores: /\bcores\b/ }[requested];
-    const parts = product.specs.split(/\s*·\s*/).filter(part => !/\bnao informad[ao]\b/.test(normalize(part)));
-    lines.push((field ? parts.find(part => field.test(normalize(part))) : parts.join(' · ')) || SELLER_INVITE);
+    const parts = product.specs.split(/\s*·\s*/).filter(part => part.trim() && !/\bnao informad[ao]\b/.test(normalize(part)));
+    const details = field ? parts.find(part => field.test(normalize(part))) : parts.map(part => '• ' + part).join('\n');
+    lines.push(details ? 'Especificações:\n' + details : SELLER_INVITE);
   }
   if (price || (!parcel && !warranty && !specs)) lines.push(showPrice(product) || SELLER_INVITE);
   if (!parcel && !warranty && !specs && !price && product.warranty) lines.push(`Garantia: ${product.warranty}`);
