@@ -1,6 +1,6 @@
 const auditService = require('../services/auditService');
 
-function audit(entity, action) {
+function audit(entity, action, { includeBody = true } = {}) {
   return async (req, res, next) => {
     const originalJson = res.json.bind(res);
 
@@ -18,7 +18,7 @@ function audit(entity, action) {
             details: JSON.stringify({
               method: req.method,
               path: req.originalUrl,
-              body: sanitizeBody(req.body),
+              ...(includeBody ? { body: sanitizeBody(req.body) } : {}),
               statusCode: res.statusCode
             }),
             ip: req.ip || req.connection?.remoteAddress || null,

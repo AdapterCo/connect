@@ -1,0 +1,119 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { db, reset, install } = require('./helpers/memory-prisma');
+install();
+
+const service = require('../src/services/attendanceCatalogService');
+const txt = [
+  'Categoria: Scooters',
+  '1. Vitte 500W',
+  '- Garantia: 1 ano',
+  '- Especificações: Motor 500W · Lítio 48V 20Ah · Autonomia 20 a 25 km',
+  '- À vista (dinheiro ou Pix): R$ 3.499,99',
+  '- Parcelas (cartão): 5x R$ 772,00 · 10x R$ 399,00',
+  '2. T8 500W',
+  '- Garantia: Não informada (consultar vendedor)',
+  '- Especificações: Motor 500W · Autonomia não informada',
+  '- À vista: R$ 4.499,99',
+  '3. T8 800W',
+  '- À vista: R$ 5.499,99',
+].join('\n');
+const store = { address: 'Rua de teste, 42', hours: 'Segunda a sábado, 9h às 18h', payments: 'Dinheiro, Pix e cartão.' };
+
+test('reads the numbered WhatsApp catalog and preserves each quoted price exactly', () => {
+  const products = service.parseText(txt.replace(/\n/g, '\r\n'));
+  assert.equal(products.length, 3);
+  assert.equal(products[0].cashCents, 349999);
+  assert.deepEqual(products[0].installments, [{ count: 5, cents: 77200 }, { count: 10, cents: 39900 }]);
+  assert.equal(products[0].category, 'Scooters');
+  assert.equal(products[1].warranty, '');
+  assert.throws(() => service.parseText('1. Vitte\n- Preço: 3499'), /Preço inválido/);
+  assert.throws(() => service.parseText(txt + '\n4. Vitte 500W'), /duplicado/);
+});
+
+test('answers in free text, follows up on the last model and never fabricates installments or stock', () => {
+  const catalog = { is_active: true, store, products: service.parseText(txt) };
+  const reply = (question, history) => service.respond(catalog, question, history);
+  assert.match(reply('quanto custa a Vitte 500W?').text, /R\$ 3\.499,99/);
+  assert.match(reply('E quanto fica em 10 x?', ['valor da Vitte 500W']).text, /10x de R\$ 399,00/);
+  assert.match(reply('E em 10 vezes?', ['valor da Vitte 500W']).text, /10x de R\$ 399,00/);
+  assert.match(reply('E em 12x?', ['Vitte 500W']).text, /vendedor/);
+  assert.match(reply('quanto é a T8?').text, /T8 500W[\s\S]*T8 800W/);
+  assert.equal(reply('quanto custa a T8 900W?').text, service.SELLER_INVITE);
+  assert.equal(reply('onde fica a loja?').text, store.address);
+  assert.equal(reply('vocês aceitam cartão?').text, store.payments);
+  assert.equal(reply('T8 500W pronta entrega?').text, service.SELLER_INVITE);
+  assert.match(reply('qual a autonomia da T8 500W?').text, /vendedor/);
+  assert.match(reply('qual a autonomia da Vitte 500W?').text, /Autonomia 20 a 25 km/);
+  assert.equal(reply('quero falar com um vendedor').transfer, true);
+  assert.equal(reply('não quero falar com um vendedor'), null);
+  assert.equal(service.respond({ ...catalog, is_active: false }, 'Vitte 500W'), null);
+});
+
+test('preview does not publish and tenant managers can only access their own catalog', async () => {
+  reset();
+  for (const id of ['one', 'two']) db.company.push({ id, is_active: true });
+  db.user.push(
+    { id: 'a', role: 'admin', company_id: 'one' },
+    { id: 'm', role: 'supervisor', company_id: 'two' },
+    { id: 's', role: 'seller', company_id: 'one' },
+  );
+  const { generateToken } = require('../src/config/auth');
+  const server = require('../app').listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const call = (user, path, method = 'GET', body) => fetch(`http://127.0.0.1:${server.address().port}/api/attendance-catalog${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${generateToken(db.user.find(item => item.id === user))}` },
+    body: body && JSON.stringify(body),
+  });
+  try {
+    assert.equal((await call('s', '')).status, 403);
+    assert.equal((await call('a', '/preview', 'POST', { text: txt })).status, 200);
+    assert.equal(db.attendanceCatalog.length, 0);
+    assert.equal((await call('a', '', 'PUT', { text: txt, store, is_active: true, company_id: 'two' })).status, 200);
+    assert.equal(db.attendanceCatalog[0].company_id, 'one');
+    assert.equal((await (await call('m', '')).json()).products.length, 0);
+    const testReply = await (await call('a', '/test', 'POST', { question: 'Vitte 500W' })).json();
+    assert.match(testReply.reply.text, /3\.499,99/);
+    assert.equal((await call('a', '', 'PUT', { text: 'Arquivo incorreto', store, is_active: true })).status, 400);
+    assert.equal(db.attendanceCatalog[0].products.length, 3);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('an incoming WhatsApp text gets the saved answer with AI disabled and no flow', async t => {
+  reset();
+  const jid = '5511999999999@s.whatsapp.net';
+  db.company.push({ id: 'one', is_active: true });
+  db.settings.push({ company_id: 'one', ai_enabled: false });
+  db.instance.push({ id: 'store', company_id: 'one' });
+  db.chat.push({ id: 'chat', remote_jid: jid, client_name: 'Cliente', client_phone: '5511999999999', company_id: 'one', instance_id: 'store', status: 'iniciada', ai_active: true, messages: [] });
+  db.attendanceCatalog.push({ company_id: 'one', is_active: true, products: service.parseText(txt), store });
+  const whatsapp = require('../src/services/whatsappService');
+  const ai = t.mock.method(require('../src/services/aiService'), 'runAiAttendant', async () => { throw new Error('AI called'); });
+  const flow = t.mock.method(require('../src/services/flowService'), 'handleIncoming', async () => false);
+  const dispatched = [];
+  const connections = whatsapp.getActiveConnections();
+  connections.store = {
+    connectionStatus: 'open',
+    sock: {
+      user: { id: '5511000000000@s.whatsapp.net' },
+      async sendMessage(to, content, options) {
+        dispatched.push([to, content.text]);
+        return { key: { id: options.messageId } };
+      },
+    },
+  };
+  try {
+    await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Qual o preço da Vitte 500W?', null, 'store', 'one');
+    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched[0][0], jid);
+    assert.match(dispatched[0][1], /3\.499,99/);
+    assert.equal(ai.mock.callCount(), 0);
+    assert.equal(flow.mock.callCount(), 0);
+  } finally {
+    delete connections.store;
+  }
+});

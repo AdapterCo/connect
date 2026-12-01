@@ -45,6 +45,7 @@ model Company {
   plan_relation   Plan?              @relation(fields: [plan_id], references: [id], onDelete: SetNull)
   users           User[]
   settings        Settings?
+  attendance_catalog AttendanceCatalog?
   instances       Instance[]
   chats           Chat[]
   scheduled       ScheduledMessage[]
@@ -66,6 +67,15 @@ model Company {
   pushSubscriptions PushSubscription[]
   receipts        SaleReceipt[]
   afterSales      AfterSale[]
+}
+
+model AttendanceCatalog {
+  company_id String   @id
+  is_active  Boolean  @default(false)
+  products   Json
+  store      Json
+  updated_at DateTime @updatedAt
+  company    Company  @relation(fields: [company_id], references: [id], onDelete: Cascade)
 }
 
 model User {

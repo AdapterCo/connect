@@ -1606,6 +1606,34 @@ async function handleIncomingWhatsAppMessage(
     }
 
     if (!require('./accessService').companyActive(await prisma.company.findUnique({ where: { id: companyId } }))) return chat;
+    if (!inst?.user_id && chatAfterClientMsg?.ai_active && !chatAfterClientMsg.is_archived && !chatAfterClientMsg.is_blocked &&
+        chatAfterClientMsg.status !== 'finalizada' && messageText?.trim()) {
+      const catalog = await prisma.attendanceCatalog.findFirst({ where: { company_id: companyId, is_active: true }, select: { is_active: true, products: true, store: true } });
+      if (catalog) {
+        const previous = (chatAfterClientMsg.messages || []).filter(item => item.sender === 'client' && !item.is_note)
+          .slice(-6, -1).reverse().map(item => item.text);
+        const reply = require('./attendanceCatalogService').respond(catalog, messageText, previous);
+        if (reply) {
+          if (reply.transfer) {
+            const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
+            if (!handedOff) return chatAfterClientMsg;
+            reply.text = handedOff.assigned_to
+              ? 'Seu atendimento foi encaminhado a um vendedor. Aguarde só um momento.'
+              : 'Seu atendimento está na fila de vendedores. Assim que houver disponibilidade, alguém vai te atender.';
+          }
+          await sendBotMessage(chatAfterClientMsg, instanceId, reply.text);
+          if (!reply.transfer && chatAfterClientMsg.waiting_since) {
+            await prisma.chat.updateMany({
+              where: { id: chat.id, company_id: companyId, waiting_since: chatAfterClientMsg.waiting_since },
+              data: { waiting_since: null },
+            });
+          }
+          const updated = await Chat.findById(chat.id, companyId);
+          emitToCompany(companyId, 'chat_updated', updated);
+          return updated;
+        }
+      }
+    }
     const settings = await prisma.settings.findUnique({ where: { company_id: companyId } });
     if (audioFailure && settings?.ai_enabled && chat.ai_active && !inst?.user_id) {
       return (await aiFailureHandoff(chat, instanceId, companyId)) || chat;

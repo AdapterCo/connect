@@ -113,6 +113,7 @@ Documentos historicos de auditoria: `SECURITY_AUDIT_REPORT.md`, `AUDIT_IMPLEMENT
 - Multi-tenant com perfis admin, supervisor e vendedor
 - Conexao WhatsApp com multiplas instancias
 - Atendente virtual com IA (limite de respostas por conversa e transferencia para humano)
+- Catálogo de atendimento com importação TXT, prévia e respostas de produtos e dados da loja pelo WhatsApp, sem depender do provedor de IA
 - Funil de vendas com Kanban pessoal e rodizio automatico entre vendedores online
 - Produtos e registro de vendas por vendedor, com metricas
 - Agendamento de mensagens (API)

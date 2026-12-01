@@ -42,7 +42,8 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: '/dashboard', icon: LayoutDashboard, label: 'Painel', end: true },
       { to: '/chats', icon: MessagesSquare, label: 'Conversas' },
       { to: '/kanban', icon: Columns3, label: 'Funil de vendas' },
-      { to: '/fluxos', icon: Workflow, label: 'Fluxos automáticos', roles: ['admin', 'supervisor'] }
+      { to: '/fluxos', icon: Workflow, label: 'Fluxos automáticos', roles: ['admin', 'supervisor'] },
+      { to: '/catalogo-atendimento', icon: Package, label: 'Catálogo de atendimento', roles: ['admin', 'supervisor'] }
     ]
   },
   {

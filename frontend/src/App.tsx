@@ -15,6 +15,7 @@ const Team = lazy(() => import('./pages/Team'));
 const Reports = lazy(() => import('./pages/Reports'));
 const Sales = lazy(() => import('./pages/SalesCatalog'));
 const StoreProducts = lazy(() => import('./pages/StoreProducts'));
+const AttendanceCatalog = lazy(() => import('./pages/AttendanceCatalog'));
 const Commercial = lazy(() => import('./pages/Commercial'));
 const Logs = lazy(() => import('./pages/Logs'));
 const Flows = lazy(() => import('./pages/Flows'));
@@ -62,6 +63,7 @@ function App() {
             <Route path="/chats" element={<Chats />} />
             <Route path="/kanban" element={<Kanban />} />
             <Route path="/catalog" element={<RequireRole roles={MANAGERS}><StoreProducts /></RequireRole>} />
+            <Route path="/catalogo-atendimento" element={<RequireRole roles={MANAGERS}><AttendanceCatalog /></RequireRole>} />
             <Route path="/sales" element={<RequireRole roles={[...MANAGERS, 'seller']}><Sales /></RequireRole>} />
             <Route path="/commercial" element={<RequireRole roles={[...MANAGERS, 'seller']}><Commercial /></RequireRole>} />
             <Route path="/orders" element={<Navigate to="/sales" replace />} />

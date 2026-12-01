@@ -1,7 +1,7 @@
 // Prisma em memoria com o subconjunto de operacoes usado pelos fluxos testados.
 // install() substitui @prisma/client, entao o src/config/database.js real
 // (inclusive o seed) roda contra este banco.
-const TABLES = ['plan', 'company', 'settings', 'user', 'instance', 'invoice', 'subscription',
+const TABLES = ['plan', 'company', 'settings', 'attendanceCatalog', 'user', 'instance', 'invoice', 'subscription',
   'signupCheckout', 'paymentAttempt', 'mediaDeletion', 'scheduledMessage', 'order', 'log', 'auditLog', 'passwordResetToken', 'chat', 'message', 'flow', 'flowSession',
   'opportunity', 'sale', 'product', 'category', 'followUpTask', 'cannedReply', 'saleReceipt', 'afterSale', 'pushSubscription', 'platformConfig'];
 

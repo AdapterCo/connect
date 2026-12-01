@@ -194,6 +194,7 @@ app.use('/api/commercial', apiLimiter, require('./src/routes/commercialRoutes'))
 app.use('/api/push', apiLimiter, require('./src/routes/pushRoutes'));
 app.use('/api/kanban', apiLimiter, require('./src/routes/kanbanRoutes'));
 app.use('/api/flows', apiLimiter, require('./src/routes/flowRoutes'));
+app.use('/api/attendance-catalog', apiLimiter, require('./src/routes/attendanceCatalogRoutes'));
 app.use('/api', reportRoutes);
 app.use('/api/superadmin', superadminRoutes);
 app.use('/api/company', companyRoutes);
