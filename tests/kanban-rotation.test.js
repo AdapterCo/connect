@@ -357,6 +357,25 @@ test('human handoff routes an interest lead that still has no owner', async () =
   assert.equal(result.assigned_to, 's1');
   assert.deepEqual(result.sales_reply_due_at, after(60000));
 });
+test('AI failure queues with AI off and the rotation still assigns a seller when available', async () => {
+  Object.assign(db.chats[0], { ai_active: true, assigned_to: null });
+  db.users.filter(user => user.company_id === 'c1').forEach(user => { user.status = 'offline'; });
+  const result = await rotation.handoffToHuman('chat1', 'c1', now, { disableAi: true });
+  assert.equal(result.ai_active, false);
+  assert.equal(result.assigned_to, null);
+  assert.match(db.messages[0].text, /IA pausada/);
+  assert.equal(await rotation.handoffToHuman('chat1', 'c1', after(1000), { disableAi: true }), null);
+  db.users.find(user => user.id === 's2').status = 'online';
+  assert.equal((await rotation.rotateExpiredChat('chat1', 'c1', after(60000))).assigned_to, 's2');
+});
+test('AI failure pauses the bot without changing an existing seller offer', async () => {
+  Object.assign(db.chats[0], { ai_active: true, status: rotation.INTEREST, assigned_to: 's1', sales_reply_due_at: after(60000) });
+  const result = await rotation.handoffToHuman('chat1', 'c1', after(1000), { disableAi: true });
+  assert.equal(result.ai_active, false);
+  assert.equal(result.assigned_to, 's1');
+  assert.deepEqual(result.sales_reply_due_at, after(60000));
+  assert.equal(db.messages.length, 1);
+});
 test('human handoff waits without online sellers and worker assigns when one returns', async () => {
   Object.assign(db.chats[0], { ai_active: true, assigned_to: null });
   db.users.filter(user => user.company_id === 'c1').forEach(user => { user.status = 'offline'; });

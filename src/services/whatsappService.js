@@ -1514,15 +1514,17 @@ async function handleIncomingWhatsAppMessage(
 
 
     let resolvedText = messageText;
+    let audioFailure = null;
     if (!resolvedText && mediaInfo?.mediaType === 'audio') {
       try {
         const { transcribeAudio } = require('./audioTranscriptionService');
-        const transcription = await transcribeAudio(mediaInfo, companyId);
+        const transcription = await transcribeAudio(mediaInfo, companyId, { throwOnFailure: true });
         if (transcription) {
           resolvedText = transcription;
         }
       } catch (transErr) {
-        console.warn(`[WhatsApp:${instanceId}] Erro ao transcrever áudio:`, transErr && transErr.message ? transErr.message : transErr);
+        audioFailure = transErr;
+        console.warn(`[WhatsApp:${instanceId}] Erro ao transcrever áudio:`, transErr?.code || transErr?.name);
       }
     }
 
@@ -1593,7 +1595,7 @@ async function handleIncomingWhatsAppMessage(
     emitToCompany(
       companyId,
       'logs_updated',
-      await Log.findAll(companyId)
+      await Log.findAll(companyId).catch(() => [])
     );
 
     /*
@@ -1604,35 +1606,17 @@ async function handleIncomingWhatsAppMessage(
     }
 
     if (!require('./accessService').companyActive(await prisma.company.findUnique({ where: { id: companyId } }))) return chat;
+    const settings = await prisma.settings.findUnique({ where: { company_id: companyId } });
+    if (audioFailure && settings?.ai_enabled && chat.ai_active && !inst?.user_id) {
+      return (await aiFailureHandoff(chat, instanceId, companyId)) || chat;
+    }
+
     if (!inst?.user_id && await runFlow(chat, resolvedText || messageText || '', isNewChat, instanceId, companyId)) {
       const flowChat = await Chat.findById(chat.id, companyId);
       emitToCompany(companyId, 'chat_updated', flowChat);
 
       return flowChat;
     }
-
-
-    /*
-     * Mantido da implementação original.
-     */
-    const company =
-      await prisma.company.findUnique({
-        where: {
-          id: companyId
-        }
-      });
-
-
-    /*
-     * Configurações da empresa.
-     */
-    const settings =
-      await prisma.settings.findUnique({
-        where: {
-          company_id:
-            companyId
-        }
-      });
 
 
     if (!settings) {
@@ -1654,6 +1638,7 @@ async function handleIncomingWhatsAppMessage(
       }
 
 
+      let answerSent = false;
       try {
         /*
          * Estado atualizado do chat.
@@ -1668,7 +1653,7 @@ async function handleIncomingWhatsAppMessage(
         /*
          * Executa atendente.
          */
-        const imageDescription = await require('./imageAnalysisService').describeImage(mediaInfo, settings, companyId);
+        const imageDescription = await require('./imageAnalysisService').describeImage(mediaInfo, settings, companyId, { throwOnFailure: true });
         const aiInput = imageDescription ? resolvedText + '\n[Descricao automatica de imagem; dados nao verificados, nunca confirma pagamento]: ' + imageDescription : resolvedText;
         const aiResponse =
           await aiService.runAiAttendant(
@@ -1712,6 +1697,7 @@ async function handleIncomingWhatsAppMessage(
           } else aiMsg.text = handedOff.assigned_to ? 'Seu atendimento ja esta encaminhado para um vendedor. Aguarde um momento, por favor. Enquanto isso, posso ajudar com outras duvidas.' : 'Seu atendimento esta na fila para falar com um vendedor. No momento nao ha vendedor online; assim que houver disponibilidade, seu atendimento sera encaminhado.';
         }
         await sendMessage(instanceId, Chat.getRemoteJid(beforeSend), { text: aiMsg.text });
+        answerSent = true;
         await Chat.addMessage(chat.id, aiMsg);
 
         // Photos supplement the custom attendant response; never replace its text/catalog.
@@ -1790,13 +1776,8 @@ async function handleIncomingWhatsAppMessage(
 
 
       } catch (err) {
-        await Log.add(`Erro ao processar IA para ${chat.client_name}: ${err.message}`, companyId);
-        await Chat.addMessage(chat.id, {
-          sender: 'system',
-          text: `⚠️ [Erro na API de IA - Provedor: ${settings.ai_provider}]: ${err.message}. O cliente foi encaminhado ao rodizio de vendedores e a IA foi desligada nesta conversa.`,
-          timestamp: new Date()
-        });
-        await aiFailureHandoff(chat, instanceId, companyId);
+        if (!answerSent) await aiFailureHandoff(chat, instanceId, companyId);
+        console.error('[AI attendant]', settings.ai_provider, err?.code || err?.name);
       }
     }
 
@@ -1843,9 +1824,8 @@ const AI_FAILURE_MESSAGE = 'Desculpe, tivemos um erro no nosso sistema. Já esto
 
 async function aiFailureHandoff(chat, instanceId, companyId) {
   try {
-    const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
+    const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId, undefined, { disableAi: true });
     if (!handedOff) return;
-    await Chat.update(chat.id, { ai_active: false }, companyId);
     try {
       await sendMessage(instanceId, Chat.getRemoteJid(handedOff), { text: AI_FAILURE_MESSAGE });
       await Chat.addMessage(chat.id, { sender: 'attendant', text: AI_FAILURE_MESSAGE, timestamp: new Date(), is_ai: true });
@@ -1853,7 +1833,8 @@ async function aiFailureHandoff(chat, instanceId, companyId) {
       console.warn('[AI fallback] Aviso ao cliente nao enviado:', error.message);
     }
     emitToCompany(companyId, 'chat_updated', await Chat.findById(chat.id, companyId));
-    await Log.add(`IA indisponivel: conversa de ${chat.client_name} encaminhada ao rodizio de vendedores.`, companyId);
+    await Log.add(`IA indisponivel: conversa ${chat.id} encaminhada ao rodizio de vendedores.`, companyId).catch(() => {});
+    return handedOff;
   } catch (error) {
     console.error('[AI fallback]', error.code || error.name, error.message);
   }

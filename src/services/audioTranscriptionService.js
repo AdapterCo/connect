@@ -5,6 +5,7 @@ const { prisma } = require('../config/database');
 const { decrypt } = require('../utils/crypto');
 const { UPLOAD_DIR } = require('../config/index');
 const Log = require('../models/Log');
+const { isAiCreditError } = require('../utils/aiCreditError');
 
 function cleanMimeType(mimeType) {
   if (!mimeType) return 'audio/ogg';
@@ -42,13 +43,19 @@ function releaseSlot(companyId) {
   if (!slot.running) slots.delete(companyId);
 }
 
-async function transcribeAudio(mediaInfo, companyId) {
+async function transcribeAudio(mediaInfo, companyId, { throwOnFailure = false } = {}) {
   if (!mediaInfo || mediaInfo.mediaType !== 'audio') return null;
   if (!await acquireSlot(companyId)) {
     console.warn('[GeminiAudio] Fila de transcricao cheia; audio sem transcricao.');
     return null;
   }
-  try { return await transcribeAudioImpl(mediaInfo, companyId); } finally { releaseSlot(companyId); }
+  try {
+    return await transcribeAudioImpl(mediaInfo, companyId);
+  } catch (error) {
+    if (throwOnFailure) throw error;
+    console.error('[GeminiAudio] Erro geral na transcrição de áudio:', error?.code || error?.name);
+    return null;
+  } finally { releaseSlot(companyId); }
 }
 
 // O audio do cliente so vai para o Gemini quando a empresa ativou a IA e
@@ -56,80 +63,77 @@ async function transcribeAudio(mediaInfo, companyId) {
 async function companyGeminiConfig(companyId) {
   const settings = await prisma.settings.findFirst({ where: { company_id: companyId } });
   if (!settings?.ai_enabled || !settings.gemini_key) return null;
-  let key = '';
-  try { key = decrypt(settings.gemini_key) || ''; } catch { return null; }
+  const key = decrypt(settings.gemini_key) || '';
   return key ? { key, model: settings.gemini_model || 'gemini-2.5-flash' } : null;
 }
 
 async function transcribeAudioImpl(mediaInfo, companyId) {
-  try {
-    const config = await companyGeminiConfig(companyId);
-    if (!config) return null;
-    const geminiKey = config.key;
-    const preferredModel = config.model;
+  const config = await companyGeminiConfig(companyId);
+  if (!config) return null;
+  const geminiKey = config.key;
+  const preferredModel = config.model;
 
-    let buffer = mediaInfo.buffer;
-    if (!buffer && mediaInfo.savePath && fs.existsSync(mediaInfo.savePath)) {
-      buffer = await fs.promises.readFile(mediaInfo.savePath);
-    } else if (!buffer && mediaInfo.fileName) {
-      const filePath = path.join(UPLOAD_DIR, path.basename(String(mediaInfo.fileName)));
-      if (fs.existsSync(filePath)) {
-        buffer = await fs.promises.readFile(filePath);
-      }
-    } else if (!buffer && mediaInfo.mediaUrl) {
-      const baseName = path.basename(mediaInfo.mediaUrl);
-      const filePath = path.join(UPLOAD_DIR, baseName);
-      if (fs.existsSync(filePath)) {
-        buffer = await fs.promises.readFile(filePath);
-      }
+  let buffer = mediaInfo.buffer;
+  if (!buffer && mediaInfo.savePath && fs.existsSync(mediaInfo.savePath)) {
+    buffer = await fs.promises.readFile(mediaInfo.savePath);
+  } else if (!buffer && mediaInfo.fileName) {
+    const filePath = path.join(UPLOAD_DIR, path.basename(String(mediaInfo.fileName)));
+    if (fs.existsSync(filePath)) {
+      buffer = await fs.promises.readFile(filePath);
     }
-
-    if (!buffer || buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
-      return null;
+  } else if (!buffer && mediaInfo.mediaUrl) {
+    const baseName = path.basename(mediaInfo.mediaUrl);
+    const filePath = path.join(UPLOAD_DIR, baseName);
+    if (fs.existsSync(filePath)) {
+      buffer = await fs.promises.readFile(filePath);
     }
-
-    const mimeType = cleanMimeType(mediaInfo.mimetype);
-    const genAI = new GoogleGenerativeAI(geminiKey);
-    const modelsToTry = [preferredModel, 'gemini-2.5-flash'];
-    const seen = new Set();
-    const candidateModels = modelsToTry.filter(m => {
-      if (seen.has(m)) return false;
-      seen.add(m);
-      return true;
-    });
-
-    for (const modelId of candidateModels) {
-      try {
-        const model = genAI.getGenerativeModel({ model: modelId });
-        const result = await require('../utils/timeout').withTimeout(model.generateContent([
-          {
-            inlineData: {
-              mimeType,
-              data: buffer.toString('base64')
-            }
-          },
-          {
-            text: 'Transcreva este áudio em português de forma literal e precisa. Retorne SOMENTE o texto falado, sem aspas, sem introduções e sem comentários adicionais.'
-          }
-        ], { timeout: 15000 }), 16000);
-
-        const rawText = result?.response?.text?.();
-        if (typeof rawText === 'string' && rawText.trim()) {
-          const cleanText = rawText.trim().replace(/^["']|["']$/g, '');
-          if (cleanText) {
-            await Log.add(`Audio transcrito via Gemini (${modelId}).`, companyId).catch(() => {});
-            return cleanText;
-          }
-        }
-      } catch (genErr) {
-        console.warn(`[GeminiAudio] Falha no modelo ${modelId}:`, genErr?.code || genErr?.name);
-      }
-    }
-  } catch (err) {
-    console.error('[GeminiAudio] Erro geral na transcrição de áudio:', err?.code || err?.name);
   }
 
-  return null;
+  if (!buffer || buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+    return null;
+  }
+
+  const mimeType = cleanMimeType(mediaInfo.mimetype);
+  const genAI = new GoogleGenerativeAI(geminiKey);
+  const modelsToTry = [preferredModel, 'gemini-2.5-flash'];
+  const seen = new Set();
+  const candidateModels = modelsToTry.filter(m => {
+    if (seen.has(m)) return false;
+    seen.add(m);
+    return true;
+  });
+
+  let lastError;
+  for (const modelId of candidateModels) {
+    try {
+      const model = genAI.getGenerativeModel({ model: modelId });
+      const result = await require('../utils/timeout').withTimeout(model.generateContent([
+        {
+          inlineData: {
+            mimeType,
+            data: buffer.toString('base64')
+          }
+        },
+        {
+          text: 'Transcreva este áudio em português de forma literal e precisa. Retorne SOMENTE o texto falado, sem aspas, sem introduções e sem comentários adicionais.'
+        }
+      ], { timeout: 15000 }), 16000);
+
+      const rawText = result?.response?.text?.();
+      if (typeof rawText === 'string' && rawText.trim()) {
+        const cleanText = rawText.trim().replace(/^["']|["']$/g, '');
+        if (cleanText) {
+          await Log.add(`Audio transcrito via Gemini (${modelId}).`, companyId).catch(() => {});
+          return cleanText;
+        }
+      }
+    } catch (genErr) {
+      if (isAiCreditError(genErr)) throw genErr;
+      lastError = genErr;
+      console.warn(`[GeminiAudio] Falha no modelo ${modelId}:`, genErr?.code || genErr?.name);
+    }
+  }
+  throw lastError || new Error('O provedor retornou uma transcrição vazia.');
 }
 
 module.exports = {

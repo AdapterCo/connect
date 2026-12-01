@@ -4,6 +4,7 @@ const OpenAI = require('openai');
 const cleanJsonString = require('../utils/cleanJson');
 const Log = require('../models/Log');
 const { decrypt } = require('../utils/crypto');
+const { isAiCreditError } = require('../utils/aiCreditError');
 const catalogController = require('../controllers/catalogController');
 
 const DEFAULT_AI_MODELS = {
@@ -714,6 +715,7 @@ ${transcript}
             JSON.parse(cleanJsonString(responseText))
           );
         } catch (err) {
+          if (isAiCreditError(err)) throw err;
           lastErr = err;
 
           const errMsg = String(err?.message || '');
@@ -754,7 +756,7 @@ ${transcript}
       /**
        * Evita repetir exatamente o mesmo modelo como fallback.
        */
-      if (fallbackModel === primaryModel) {
+      if (fallbackModel === primaryModel || isAiCreditError(primaryErr)) {
         throw primaryErr;
       }
 
@@ -801,7 +803,7 @@ ${transcript}
     const openai = new OpenAI({
       apiKey: openaiKey,
       timeout: AI_TIMEOUT_MS,
-      maxRetries: 2
+      maxRetries: 0
     });
 
     try {
@@ -875,7 +877,7 @@ ${transcript}
       apiKey: groqKey,
       baseURL: 'https://api.groq.com/openai/v1',
       timeout: AI_TIMEOUT_MS,
-      maxRetries: 2
+      maxRetries: 0
     });
 
     try {

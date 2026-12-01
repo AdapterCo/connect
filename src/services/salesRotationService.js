@@ -115,6 +115,10 @@ async function updateChat(id, data, companyId, actor, now = new Date(), options 
         await tx.message.findFirst({ where: { chat_id: id, ...HUMAN_ACTIVITY, timestamp: { gt: options.idleSince } } }))) return null;
     if (options.source === 'handoff' && !require('./accessService').companyActive(await tx.company.findUnique({ where: { id: companyId } }), now)) return null;
     if (options.source === 'handoff' && HUMAN_STAGES.includes(chat.status) && (chat.assigned_to || chat.sales_reply_due_at || chat.queued_at)) {
+      if (data.ai_active === false) {
+        await tx.message.create({ data: { chat_id: id, sender: 'system', text: 'Atendimento humano já encaminhado. IA pausada por falha no atendimento automático.' } });
+        return tx.chat.update({ where: { id }, data: { ai_active: false }, include: messages });
+      }
       return tx.chat.findFirst({ where: { id, company_id: companyId }, include: messages });
     }
     const updates = { ...data };
@@ -159,9 +163,10 @@ async function updateChat(id, data, companyId, actor, now = new Date(), options 
       if (!updates.sales_reply_due_at && !chat.sales_reply_due_at && !updates.queued_at) updates.sales_reply_due_at = new Date(now.getTime() + REPLY_WINDOW_MS);
       const owner = updates.assigned_to !== undefined ? updates.assigned_to : chat.assigned_to;
       const handoffText = updates.queued_at
-        ? 'Atendimento na fila de leads aguardando o aceite de um vendedor. IA permanece ativa.'
-        : owner ? 'Atendimento encaminhado ao vendedor responsavel. IA permanece ativa.' : 'Atendimento na fila aguardando vendedor online. IA permanece ativa.';
-      await tx.message.create({ data: { chat_id: id, sender: 'system', text: handoffText } });
+        ? 'Atendimento na fila de leads aguardando o aceite de um vendedor.'
+        : owner ? 'Atendimento encaminhado ao vendedor responsavel.' : 'Atendimento na fila aguardando vendedor online.';
+      const aiStatus = updates.ai_active === false ? 'IA pausada por falha no atendimento automático.' : 'IA permanece ativa.';
+      await tx.message.create({ data: { chat_id: id, sender: 'system', text: handoffText + ' ' + aiStatus } });
       const context = await tx.chat.findFirst({ where: { id, company_id: companyId }, include: messages });
       const qualification = require('./leadQualificationService').previousQualification(context || chat);
       if (!qualification.context) qualification.context = (context?.messages || []).filter(message => message.sender === 'client' && !message.is_note).slice(-6).map(message => String(message.text || '').slice(0, 500)).join('\n').slice(0, 2000);
@@ -408,8 +413,12 @@ async function claimForChipOwner(chatId, companyId, sellerId) {
 
 module.exports = { INTEREST, REPLY_WINDOW_MS, nextSeller, withCompanyLock, updateChat, recordMessage, rotateExpiredChat, checkSalesRotation, confirmAttendance, claimForChipOwner, rotateIdleChats };
 
-async function handoffToHuman(id, companyId, now = new Date()) {
-  const result = await updateChat(id, { status: INTEREST, sector: 'sales' }, companyId, null, now, { source: 'handoff' });
+async function handoffToHuman(id, companyId, now = new Date(), { disableAi = false } = {}) {
+  const result = await updateChat(id, {
+    status: INTEREST,
+    sector: 'sales',
+    ...(disableAi ? { ai_active: false } : {}),
+  }, companyId, null, now, { source: 'handoff' });
   if (result) require('../config/socket').emitToCompany(companyId, 'chat_updated', result);
   return result;
 }
