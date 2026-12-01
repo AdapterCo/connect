@@ -23,19 +23,50 @@ const Metrics = require('../models/Metrics');
 const aiService = require('./aiService');
 const flowService = require('./flowService');
 const { decrypt } = require('../utils/crypto');
+const stableMessageId = require('../utils/whatsappMessageId');
 
 const activeConnections = {};
 const recentServerSentIds = new Set();
+const acknowledgedSends = new Map();
 
 function registerSentMessageId(id) {
   if (!id) return;
   recentServerSentIds.add(id);
   setTimeout(() => {
     recentServerSentIds.delete(id);
-  }, 120000);
+  }, 120000).unref();
 }
 
-async function sendMessage(instanceId, jid, content) {
+async function sendMessage(instanceId, jid, content, { messageId: requestedId, beforeDispatch } = {}) {
+  const cacheKey = requestedId && JSON.stringify([instanceId, requestedId]);
+  if (!cacheKey) return dispatchMessage(instanceId, jid, content, undefined, beforeDispatch);
+  if (acknowledgedSends.has(cacheKey)) return acknowledgedSends.get(cacheKey).operation;
+
+  const operation = dispatchMessage(instanceId, jid, content, requestedId, beforeDispatch);
+  const entry = { operation, acknowledged: false };
+  acknowledgedSends.set(cacheKey, entry);
+  try {
+    const result = await operation;
+    if (!result?.key?.id) acknowledgedSends.delete(cacheKey);
+    else {
+      entry.acknowledged = true;
+      if (acknowledgedSends.size > 2000) {
+        for (const [key, send] of acknowledgedSends) {
+          if (send.acknowledged) { acknowledgedSends.delete(key); break; }
+        }
+      }
+      setTimeout(() => {
+        if (acknowledgedSends.get(cacheKey) === entry) acknowledgedSends.delete(cacheKey);
+      }, 10 * 60 * 1000).unref();
+    }
+    return result;
+  } catch (error) {
+    acknowledgedSends.delete(cacheKey);
+    throw error;
+  }
+}
+
+async function dispatchMessage(instanceId, jid, content, requestedId, beforeDispatch) {
   const conn = activeConnections[instanceId];
 
   if (
@@ -46,8 +77,8 @@ async function sendMessage(instanceId, jid, content) {
     throw new Error('WhatsApp desconectado.');
   }
 
-  const { generateMessageIDV2 } = await getBaileys();
-  const messageId = generateMessageIDV2(conn.sock.user?.id);
+  const messageId = requestedId || (await getBaileys()).generateMessageIDV2(conn.sock.user?.id);
+  if (beforeDispatch) await beforeDispatch();
   // Register before sending: the echo can arrive before sendMessage resolves.
   registerSentMessageId(messageId);
   if (content.text) require('./whatsappRetryService').remember(conn, messageId, { conversation: content.text });
@@ -575,6 +606,11 @@ async function startInstance(instanceId, companyId, token) {
               continue;
             }
 
+            const inboundId = msg.key?.id && !msg.key.fromMe
+              ? 'wa-' + stableMessageId(companyId, instanceId, msg.key.id)
+              : undefined;
+            if (inboundId && await prisma.message.findUnique({ where: { id: inboundId }, select: { id: true } })) continue;
+
 
             /*
              * JID principal entregue pelo Baileys.
@@ -1071,7 +1107,8 @@ async function startInstance(instanceId, companyId, token) {
               mediaInfo,
               instanceId,
               companyId,
-              senderJidAlt
+              senderJidAlt,
+              inboundId
             );
 
           } catch (msgErr) {
@@ -1192,9 +1229,12 @@ function hasSavedSession(instanceId) {
 
 // No boot, religa as conexoes marcadas como conectadas e tambem as que
 // ainda tem sessao salva (caidas durante uma reconexao ou um reinicio).
-async function restoreInstances() {
-  const instances = await prisma.instance.findMany({ select: { id: true, company_id: true, status: true } });
-  const restorable = instances.filter(inst => inst.status === 'connected' || hasSavedSession(inst.id));
+async function restoreInstances(companyId, { savedOnly = false } = {}) {
+  const instances = await prisma.instance.findMany({
+    ...(companyId ? { where: { company_id: companyId } } : {}),
+    select: { id: true, company_id: true, status: true }
+  });
+  const restorable = instances.filter(inst => (!savedOnly && inst.status === 'connected') || hasSavedSession(inst.id));
   for (const inst of restorable) {
     startWhatsAppInstance(inst.id, inst.company_id).catch(error => console.error(`[WhatsApp boot:${inst.id}]`, error.code || error.name, error.message));
   }
@@ -1350,7 +1390,8 @@ async function handleIncomingWhatsAppMessage(
   mediaInfo,
   instanceId,
   companyId,
-  senderJidAlt = null
+  senderJidAlt = null,
+  inboundId
 ) {
   try {
     const senderJid =
@@ -1504,6 +1545,7 @@ async function handleIncomingWhatsAppMessage(
      * Salva mensagem do cliente.
      */
     const clientMsg = {
+      id: inboundId,
       sender:
         'client',
 
@@ -1527,10 +1569,12 @@ async function handleIncomingWhatsAppMessage(
     };
 
 
-    await Chat.addMessage(
-      chat.id,
-      clientMsg
-    );
+    try {
+      await Chat.addMessage(chat.id, clientMsg);
+    } catch (error) {
+      if (inboundId && error.code === 'P2002' && await prisma.message.findUnique({ where: { id: inboundId }, select: { id: true } })) return;
+      throw error;
+    }
 
 
     /*
@@ -1771,11 +1815,6 @@ async function handleIncomingWhatsAppMessage(
       companyId,
       'chat_updated',
       finalChat
-    );
-    emitToCompany(
-      companyId,
-      'chats_updated',
-      await Chat.findForList(companyId)
     );
 
 

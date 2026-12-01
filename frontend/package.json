@@ -23,6 +23,9 @@
     "socket.io-client": "^4.8.3",
     "zustand": "^5.0.14"
   },
+  "overrides": {
+    "engine.io-client": { "ws": "^8.23.1" }
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.3.0",

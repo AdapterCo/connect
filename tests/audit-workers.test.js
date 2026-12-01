@@ -2,7 +2,16 @@
 const assert = require('node:assert/strict');
 const { db, reset, install } = require('./helpers/memory-prisma');
 install();
-require.cache[require.resolve('../src/services/whatsappService')] = { exports: { getActiveConnections: () => ({}), sendMessage: async () => { throw new Error('Disconnected'); } } };
+const scheduledSends = [];
+let simulateDispatchFailure = false;
+require.cache[require.resolve('../src/services/whatsappService')] = { exports: {
+  getActiveConnections: () => ({}),
+  sendMessage: async (_instanceId, _jid, _content, { messageId, beforeDispatch }) => {
+    scheduledSends.push(messageId);
+    if (simulateDispatchFailure) await beforeDispatch();
+    throw new Error('Disconnected');
+  },
+} };
 const { checkScheduledMessages } = require('../src/services/schedulerService');
 const { anonymizeClientData, deleteClientData } = require('../src/services/privacyService');
 const { checkExpiredSubscriptions } = require('../src/services/billingService');
@@ -15,6 +24,29 @@ test('failed scheduled send remains retryable and creates no delivered message',
   assert.equal(db.scheduledMessage[0].status, 'pending');
   assert.ok(db.scheduledMessage[0].next_attempt_at > new Date());
   assert.equal(db.message.length, 0);
+  db.scheduledMessage[0].next_attempt_at = new Date(0);
+  await checkScheduledMessages();
+  assert.match(scheduledSends[0], /^[0-9A-F]{32}$/);
+  assert.deepEqual(scheduledSends, [scheduledSends[0], scheduledSends[0]]);
+});
+test('interrupted delivery becomes uncertain and never auto-retries', async () => {
+  db.company.push({ id: 'c1', is_active: true });
+  db.chat.push({ id: 'ch1', company_id: 'c1', instance_id: 'i1' });
+  db.scheduledMessage.push(
+    { id: 's1', company_id: 'c1', chat_id: 'ch1', status: 'pending', attempts: 0, text: 'Hello', scheduledTime: new Date(0), next_attempt_at: new Date(0) },
+    { id: 's2', company_id: 'c1', chat_id: 'ch1', status: 'dispatching', locked_at: new Date(0), next_attempt_at: new Date(0) },
+  );
+  const calls = scheduledSends.length;
+  simulateDispatchFailure = true;
+  try {
+    await checkScheduledMessages();
+    assert.deepEqual(db.scheduledMessage.map(item => item.status), ['uncertain', 'uncertain']);
+    await checkScheduledMessages();
+    assert.equal(scheduledSends.length, calls + 1);
+    assert.equal(db.message.length, 0);
+  } finally {
+    simulateDispatchFailure = false;
+  }
 });
 test('anonymization clears JID, notes, flow variables, schedules and queues both media sources', async () => {
   db.chat.push({ id: 'ch1', company_id: 'c1', remote_jid: '5511999999999@s.whatsapp.net' });

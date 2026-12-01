@@ -24,21 +24,20 @@ async function findAll(companyId) {
   });
 }
 
-const LIST_MESSAGES = 50;
-
-async function findForList(companyId, filterTarget) {
+async function findForList(companyId, filterTarget, { take, after } = {}) {
   const user = typeof filterTarget === 'string' ? await prisma.user.findFirst({ where: { id: filterTarget, company_id: companyId } }) : filterTarget;
   if (filterTarget && (!user || user.company_id !== companyId)) throw new Error('Usuario indisponivel para esta empresa.');
   const where = user ? await require('../services/accessService').chatScope(user) : { company_id: companyId };
   const chats = await prisma.chat.findMany({
-    where,
+    where: after ? { AND: [where, { id: { gt: after } }] } : where,
+    ...(take ? { orderBy: { id: 'asc' }, take } : {}),
     include: {
       instance: {
         select: { id: true, name: true, phone: true, user_id: true }
       },
       messages: {
-        orderBy: { timestamp: 'desc' },
-        take: LIST_MESSAGES
+        orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+        take: 1
       }
     }
   });

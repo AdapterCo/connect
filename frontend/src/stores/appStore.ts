@@ -30,7 +30,7 @@ interface AppState {
   fetchLogs: () => Promise<void>;
   fetchSettings: () => Promise<void>;
 
-  sendMessage: (chatId: string, text: string, isNote?: boolean, mediaUrl?: string, mediaType?: string, fileName?: string) => Promise<void>;
+  sendMessage: (chatId: string, text: string, isNote?: boolean, mediaUrl?: string, mediaType?: string, fileName?: string, requestId?: string) => Promise<void>;
   updateChatStatus: (chatId: string, status: Chat['status']) => Promise<void>;
   assignChat: (chatId: string, userId: string | null) => Promise<void>;
   toggleAi: (chatId: string, aiActive: boolean) => Promise<void>;
@@ -101,8 +101,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   }),
 
   fetchChats: async () => {
-    const response = await api.get('/chats');
-    set({ chats: response.data });
+    const userId = useAuthStore.getState().user?.id;
+    const items: Chat[] = [];
+    let after: string | null = null;
+    do {
+      const response: { data: { items: Chat[]; next_cursor: string | null } } = await api.get('/chats', { params: { limit: 200, after } });
+      if (useAuthStore.getState().user?.id !== userId) return;
+      items.push(...response.data.items);
+      after = response.data.next_cursor;
+    } while (after);
+    set(state => ({ chats: items.map(chat => {
+      const selected = state.selectedChatId === chat.id && state.chats.find(item => item.id === chat.id);
+      if (!selected || chat.client_phone?.startsWith('anon-')) return chat;
+      const last = chat.messages.at(-1);
+      if (last && !selected.messages.some(message => message.id === last.id)) return { ...chat, messages: [...selected.messages, last], history_has_more: selected.history_has_more };
+      return { ...chat, messages: selected.messages, history_has_more: selected.history_has_more };
+    }) }));
   },
 
   fetchInstances: async () => {
@@ -129,8 +143,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   // O evento socket 'chat_updated' retornado pelo backend atualiza o estado via updateChat().
   // Isso elimina 9 requisições HTTP desnecessárias a cada interação com chats.
 
-  sendMessage: async (chatId, text, isNote = false, mediaUrl, mediaType, fileName) => {
-    await api.post(`/chats/${chatId}/message`, { text, isNote, mediaUrl, mediaType, fileName });
+  sendMessage: async (chatId, text, isNote = false, mediaUrl, mediaType, fileName, requestId) => {
+    const { data } = await api.post<{ message: Chat['messages'][number] }>(`/chats/${chatId}/message`, { text, isNote, mediaUrl, mediaType, fileName }, {
+      headers: { 'Idempotency-Key': requestId || crypto.randomUUID() },
+    });
+    const chat = get().chats.find(item => item.id === chatId);
+    if (chat && data.message) get().updateChat({ ...chat, messages: [data.message] });
     // Socket event 'chat_updated' irá atualizar o estado via useSocket
   },
 

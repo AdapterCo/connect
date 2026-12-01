@@ -72,6 +72,8 @@ curl -fsS http://127.0.0.1:3009/health
 
 Operacao:
 
+- Consulte `/health/operations` para acompanhar a última execução bem-sucedida dos serviços de fundo e a contagem de conexões WhatsApp ativas.
+- Se um agendamento ficar com envio não confirmado, confira a conversa no WhatsApp antes de criar um novo agendamento. O worker não repete operações nesse estado.
 - Rode **uma unica replica** do app: rodizio de vendedores, agendamentos, cobrancas, presenca e sockets do WhatsApp ficam em memoria no processo.
 - Faca backup do Postgres e dos volumes `auth_data` (sessoes do WhatsApp) e `uploads_data` (midias).
 - A sessao do painel usa o cookie HttpOnly `crm_session`; o token nao fica acessivel ao JavaScript.
@@ -117,5 +119,5 @@ Documentos historicos de auditoria: `SECURITY_AUDIT_REPORT.md`, `AUDIT_IMPLEMENT
 - Gestao de equipe e revogacao de sessoes
 - Relatorios e metricas
 - Logs e auditoria
-- Endpoints LGPD/GDPR (exportar, anonimizar e excluir dados do cliente, incluindo midias)
+- Endpoints de privacidade para exportar e anonimizar dados do cliente, com limpeza de mídias vinculadas na anonimização. A rota de exclusão está desativada.
 - Assinatura da plataforma via Mercado Pago (Pix e cartao)

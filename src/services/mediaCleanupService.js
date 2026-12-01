@@ -12,7 +12,7 @@ async function cleanPending() {
   for (const job of jobs) {
     const [message, schedule] = await Promise.all([
       prisma.message.findFirst({ where: { media_url: job.url }, select: { id: true } }),
-      prisma.scheduledMessage.findFirst({ where: { media_url: job.url, status: { in: ['pending', 'processing'] } }, select: { id: true } })
+      prisma.scheduledMessage.findFirst({ where: { media_url: job.url, status: { in: ['pending', 'processing', 'dispatching', 'uncertain'] } }, select: { id: true } })
     ]);
     if (message || schedule) continue;
     try {

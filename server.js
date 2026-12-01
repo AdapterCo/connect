@@ -18,17 +18,35 @@ initSocket(server);
 // (replicas: 1 no stack.yml), senao rodizio e cobrancas executam em duplicidade.
 const intervals = [];
 const activeJobs = new Set();
+const workerStatus = new Map();
+app.locals.workerHealth = () => {
+  const now = Date.now();
+  return Array.from(workerStatus, ([name, status]) => ({
+    name,
+    healthy: now - (status.lastSuccessAt || status.startedAt) < status.maxDelay,
+    last_success_at: status.lastSuccessAt ? new Date(status.lastSuccessAt).toISOString() : null,
+    last_error_at: status.lastErrorAt ? new Date(status.lastErrorAt).toISOString() : null,
+  }));
+};
 
 function every(ms, name, task) {
   let running = false;
+  const status = { startedAt: Date.now(), maxDelay: Math.max(3 * ms, 2 * 60 * 1000) };
+  workerStatus.set(name, status);
   intervals.push(setInterval(async () => {
     if (running) return;
     running = true;
     try {
       const job = Promise.resolve().then(task);
       activeJobs.add(job);
-      try { await job; } finally { activeJobs.delete(job); }
+      try {
+        await job;
+        status.lastSuccessAt = Date.now();
+      } finally {
+        activeJobs.delete(job);
+      }
     } catch (err) {
+      status.lastErrorAt = Date.now();
       console.error(`[${name}]`, err.code || err.name, err.message);
     } finally {
       running = false;

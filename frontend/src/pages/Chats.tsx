@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { useAppStore } from '../stores/appStore';
 import { useAuthStore } from '../stores/authStore';
 import type { Chat, Message, User } from '../types';
@@ -23,6 +24,9 @@ export default function Chats() {
   const [messageText, setMessageText] = useState('');
   const [isNote, setIsNote] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [uncertainDraft, setUncertainDraft] = useState<string | null>(null);
+  const pendingSend = useRef<{ content: string; key: string } | null>(null);
+  const sending = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -63,13 +67,21 @@ export default function Chats() {
   const selectedChat = chats.find(c => c.id === selectedChatId);
 
   const handleSend = async () => {
-    if (!messageText.trim() || !selectedChatId) return;
+    if (!messageText.trim() || !selectedChatId || sending.current) return;
+    const content = JSON.stringify([selectedChatId, messageText, isNote]);
+    if (pendingSend.current?.content !== content) pendingSend.current = { content, key: crypto.randomUUID() };
+    sending.current = true;
     setSendError('');
+    setUncertainDraft(null);
     try {
-      await sendMessage(selectedChatId, messageText, isNote);
-      setMessageText('');
+      await sendMessage(selectedChatId, messageText, isNote, undefined, undefined, undefined, pendingSend.current.key);
+      pendingSend.current = null;
+      setMessageText(current => current === messageText ? '' : current);
     } catch (error) {
       setSendError(apiErrorMessage(error, 'Nao foi possivel enviar a mensagem.'));
+      setUncertainDraft(isAxiosError(error) && error.response?.data?.code === 'DELIVERY_UNCERTAIN' ? content : null);
+    } finally {
+      sending.current = false;
     }
   };
 
@@ -241,7 +253,16 @@ export default function Chats() {
                 </button>
               </div>
               {sendError && (
-                <p className="mt-2 text-xs text-red-400">{sendError}</p>
+                <div className="mt-2 text-xs text-red-400" role="alert">
+                  <p>{sendError}</p>
+                  {uncertainDraft === JSON.stringify([selectedChatId, messageText, isNote]) && (
+                    <button className="mt-1 underline" onClick={() => {
+                      pendingSend.current = null;
+                      setUncertainDraft(null);
+                      setSendError('');
+                    }}>Conferi o WhatsApp e quero liberar um novo envio</button>
+                  )}
+                </div>
               )}
             </div>
           </>

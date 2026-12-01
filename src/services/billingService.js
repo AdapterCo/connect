@@ -12,7 +12,7 @@ async function createPaymentAttempt(charge, type, method, payload, paymentData) 
   const attempt = await prisma.paymentAttempt.upsert({ where: { idempotency_key: key }, update: {}, create: { charge_id: charge.id, charge_type: type, idempotency_key: key } });
   if (attempt.mp_payment_id) return fetchPayment(attempt.mp_payment_id);
   const response = await new mercadopago.Payment(createMercadoPagoClient()).create({ body: paymentData, requestOptions: { idempotencyKey: key } });
-  await prisma.paymentAttempt.update({ where: { id: attempt.id }, data: { mp_payment_id: String(response.id), status: response.status || 'pending' } });
+  await prisma.paymentAttempt.updateMany({ where: { id: attempt.id, mp_payment_id: null }, data: { mp_payment_id: String(response.id), status: 'pending' } });
   return response;
 }
 function validatePayment(payload) {
@@ -548,8 +548,11 @@ async function reconcilePayments() {
   for (const attempt of attempts) {
     try {
       await confirmPayment(attempt.mp_payment_id);
-      await prisma.paymentAttempt.update({ where: { id: attempt.id }, data: { checked_at: new Date() } });
-    } catch (error) { console.error('[Payment reconciliation]', error.code || error.name); }
+    } catch (error) {
+      console.error('[Payment reconciliation]', error.code || error.name);
+      // Retire a tentativa com falha do início da fila sem postergar pagamentos pendentes por um dia.
+      await prisma.paymentAttempt.updateMany({ where: { id: attempt.id, status: { not: 'approved' } }, data: { checked_at: new Date() } });
+    }
   }
 }
 
@@ -591,7 +594,11 @@ async function confirmPayment(paymentId) {
   const payment = await fetchPayment(normalizedPaymentId);
   const status = payment.status;
   const attempt = await prisma.paymentAttempt.findFirst({ where: { mp_payment_id: normalizedPaymentId } });
+  await applyPayment(payment, normalizedPaymentId, status, attempt);
   await prisma.paymentAttempt.updateMany({ where: { mp_payment_id: normalizedPaymentId }, data: { status, checked_at: new Date() } });
+}
+
+async function applyPayment(payment, normalizedPaymentId, status, attempt) {
   const signupCheckout = await prisma.signupCheckout.findFirst({
     where: attempt?.charge_type === 'signup' ? { id: attempt.charge_id } : { mp_payment_id: normalizedPaymentId },
     include: { plan: true }
@@ -677,6 +684,9 @@ async function confirmPayment(paymentId) {
       return periodEnd;
     });
 
+    // Inclui confirmações repetidas, caso a primeira atualização do banco tenha
+    // funcionado mas a restauração tenha falhado.
+    if (invoice.subscription_id) await require('./whatsappService').restoreInstances(invoice.company_id, { savedOnly: true });
     if (newPeriodEnd) {
       await Log.add(
         `Pagamento aprovado - Fatura renovada até ${newPeriodEnd.toLocaleDateString('pt-BR')}`,

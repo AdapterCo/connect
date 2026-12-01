@@ -52,3 +52,15 @@ test('catalog foreign keys prohibit linking physical units to another tenant mod
   await assert.rejects(db.exec(`UPDATE "Product" SET model_id='foreign-model' WHERE id='old-sale';`), /foreign key/i);
   await assert.rejects(db.exec(`INSERT INTO "ProductModel" (id,company_id,name,kind,price,updated_at) VALUES ('bad-kind','c1','Invalid','invalid',200,now());`), /check constraint/i);
 });
+
+test('manual dispatch claims are unique and cascade when the chat is removed', async () => {
+  await db.exec(`
+    INSERT INTO "Instance" (id,name,company_id,updated_at) VALUES ('dispatch-instance','Test','c1',now());
+    INSERT INTO "Chat" (id,client_name,client_phone,company_id,instance_id,updated_at)
+      VALUES ('dispatch-chat','Test','551100000000','c1','dispatch-instance',now());
+    INSERT INTO "ManualMessageDispatch" (id,chat_id) VALUES ('dispatch-key','dispatch-chat');
+  `);
+  await assert.rejects(db.exec(`INSERT INTO "ManualMessageDispatch" (id,chat_id) VALUES ('dispatch-key','dispatch-chat');`), /unique constraint/i);
+  await db.exec(`DELETE FROM "Chat" WHERE id='dispatch-chat';`);
+  assert.equal((await db.query('SELECT id FROM "ManualMessageDispatch" WHERE id=$1', ['dispatch-key'])).rows.length, 0);
+});

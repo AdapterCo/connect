@@ -157,6 +157,7 @@ model Chat {
   company       Company   @relation(fields: [company_id], references: [id], onDelete: Cascade)
   instance      Instance  @relation(fields: [instance_id], references: [id], onDelete: Cascade)
   messages      Message[]
+  manual_dispatches ManualMessageDispatch[]
   orders        Order[]
   flow_session  FlowSession?
 
@@ -215,6 +216,14 @@ model Message {
   @@index([chat_id])
   @@index([payment_id])
   @@index([chat_id, timestamp])
+}
+
+model ManualMessageDispatch {
+  id      String @id
+  chat_id String
+  chat    Chat   @relation(fields: [chat_id], references: [id], onDelete: Cascade)
+
+  @@index([chat_id])
 }
 
 model ScheduledMessage {

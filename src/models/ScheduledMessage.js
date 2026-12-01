@@ -52,7 +52,7 @@ async function create(message, companyId) {
 }
 
 async function remove(id, companyId) {
-  const result = await prisma.scheduledMessage.deleteMany({ where: { id, company_id: companyId, status: { in: ['pending', 'failed'] } } });
+  const result = await prisma.scheduledMessage.deleteMany({ where: { id, company_id: companyId, status: { in: ['pending', 'failed', 'uncertain'] } } });
   return result.count > 0;
 }
 

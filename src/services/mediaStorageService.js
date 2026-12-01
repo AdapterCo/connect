@@ -55,7 +55,7 @@ async function cleanOrphans() {
     if (!stat?.isFile() || stat.mtimeMs > cutoff) continue;
     const [message, schedule] = await Promise.all([
       prisma.message.findFirst({ where: { media_url: url }, select: { id: true } }),
-      prisma.scheduledMessage.findFirst({ where: { media_url: url, status: { in: ['pending', 'processing'] } }, select: { id: true } })
+      prisma.scheduledMessage.findFirst({ where: { media_url: url, status: { in: ['pending', 'processing', 'dispatching', 'uncertain'] } }, select: { id: true } })
     ]);
     if (!message && !schedule) await require('./mediaCleanupService').enqueue(prisma, [url]);
   }

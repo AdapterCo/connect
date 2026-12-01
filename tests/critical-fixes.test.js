@@ -9,8 +9,14 @@ for (const name of ['ESSENCIAL', 'PROFISSIONAL', 'EMPRESARIAL']) delete process.
 process.env.PLATFORM_MP_ACCESS_TOKEN = 'TEST-token';
 
 let activeConnections = {};
+let restoredCompanies = [];
 require.cache[require.resolve('../src/services/whatsappService')] = {
-  exports: { getActiveConnections: () => activeConnections, startWhatsAppInstance: async () => {}, stopWhatsAppInstance: async () => {} }
+  exports: {
+    getActiveConnections: () => activeConnections,
+    startWhatsAppInstance: async () => {},
+    stopWhatsAppInstance: async () => {},
+    restoreInstances: async (companyId, options) => { restoredCompanies.push({ companyId, options }); },
+  }
 };
 
 const { initializeDatabase } = require('../src/config/database');
@@ -33,9 +39,9 @@ function seedTenant() {
   db.instance.push({ id: 'inst1', name: 'Loja', company_id: 'c1', status: 'disconnected' });
 }
 
-async function call(userId, url, method = 'GET', body) {
+async function call(userId, url, method = 'GET', body, extraHeaders = {}) {
   const user = db.user.find(u => u.id === userId);
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = { 'Content-Type': 'application/json', ...extraHeaders };
   if (user) headers.Authorization = 'Bearer ' + generateToken({ ...user, session_version: 0 });
   const response = await fetch(base + url, { method, headers, body: body ? JSON.stringify(body) : undefined });
   return { status: response.status, body: await response.json().catch(() => null) };
@@ -121,6 +127,7 @@ function seedInvoice() {
 
 test('payment is confirmed only from the Mercado Pago API, matching reference and amount', async () => {
   seedInvoice();
+  restoredCompanies = [];
   let restore = mockMercadoPago({ id: 555, status: 'approved', external_reference: 'inv1', transaction_amount: 1 });
   try { await billingService.confirmPayment('555'); } finally { restore(); }
   assert.equal(db.invoice[0].status, 'pending', 'valor divergente nao libera acesso');
@@ -135,10 +142,33 @@ test('payment is confirmed only from the Mercado Pago API, matching reference an
     const company = db.company.find(c => c.id === 'c1');
     assert.equal(db.invoice[0].status, 'paid');
     assert.ok(company.expires_at instanceof Date);
+    assert.deepEqual(restoredCompanies, [{ companyId: 'c1', options: { savedOnly: true } }]);
     company.expires_at = 'sentinel';
     await billingService.confirmPayment('555');
     assert.equal(company.expires_at, 'sentinel', 'confirmacao repetida nao renova de novo');
   } finally { restore(); }
+});
+
+test('an approved payment stays pending when applying it fails and retries without extending access again', async () => {
+  seedInvoice();
+  db.paymentAttempt.push({ id: 'pmt1', charge_type: 'invoice', charge_id: 'inv1', mp_payment_id: '555', status: 'pending' });
+  const wa = require('../src/services/whatsappService');
+  const restoreInstances = wa.restoreInstances;
+  const restoreFetch = mockMercadoPago({ id: 555, status: 'approved', external_reference: 'inv1', transaction_amount: 99 });
+  try {
+    wa.restoreInstances = async () => { throw new Error('restore unavailable'); };
+    await assert.rejects(billingService.confirmPayment('555'), /restore unavailable/);
+    assert.equal(db.paymentAttempt[0].status, 'pending');
+    assert.equal(db.invoice[0].status, 'paid');
+    const expiration = db.company[0].expires_at;
+    wa.restoreInstances = restoreInstances;
+    await billingService.confirmPayment('555');
+    assert.equal(db.paymentAttempt[0].status, 'approved');
+    assert.equal(db.company[0].expires_at, expiration);
+  } finally {
+    wa.restoreInstances = restoreInstances;
+    restoreFetch();
+  }
 });
 
 test('payment confirmation fails closed without Mercado Pago credentials', async () => {
@@ -148,6 +178,41 @@ test('payment confirmation fails closed without Mercado Pago credentials', async
   try { await assert.rejects(billingService.confirmPayment('555')); }
   finally { process.env.PLATFORM_MP_ACCESS_TOKEN = token; }
   assert.equal(db.invoice[0].status, 'pending');
+});
+
+test('replaying a manual send with uncertain delivery does not call WhatsApp twice', async () => {
+  seedTenant();
+  db.chat.push({ id: 'chat1', company_id: 'c1', instance_id: 'inst1', remote_jid: '551100000000@s.whatsapp.net' });
+  activeConnections = { inst1: { companyId: 'c1', connectionStatus: 'open', sock: {} } };
+  const wa = require('../src/services/whatsappService');
+  const { prisma } = require('../src/config/database');
+  let dispatches = 0;
+  const claims = new Set();
+  prisma.manualMessageDispatch = {
+    async create({ data: { id } }) {
+      if (claims.has(id)) throw Object.assign(new Error('duplicate'), { code: 'P2002' });
+      claims.add(id);
+    },
+  };
+  wa.sendMessage = async (_instance, _jid, _content, { beforeDispatch }) => {
+    await beforeDispatch();
+    dispatches++;
+    throw new Error('Connection closed after dispatch');
+  };
+  try {
+    const send = () => call('a1', '/api/chats/chat1/message', 'POST', { text: 'Olá' }, { 'Idempotency-Key': 'same-manual-request' });
+    for (let i = 0; i < 2; i++) {
+      const result = await send();
+      assert.equal(result.status, 409);
+      assert.equal(result.body.code, 'DELIVERY_UNCERTAIN');
+    }
+    assert.equal(dispatches, 1);
+    assert.equal(db.message.length, 0);
+  } finally {
+    activeConnections = {};
+    delete prisma.manualMessageDispatch;
+    delete wa.sendMessage;
+  }
 });
 
 test('seed creates no hardcoded accounts and never overwrites plans', async () => {

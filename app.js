@@ -213,6 +213,21 @@ app.get('/health', async (req, res) => {
   }
 });
 
+app.get('/health/operations', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const workers = app.locals.workerHealth?.() || [];
+  const healthy = workers.length > 0 && workers.every(worker => worker.healthy);
+  const connections = Object.values(require('./src/services/whatsappService').getActiveConnections());
+  res.status(healthy ? 200 : 503).json({
+    status: healthy ? 'ok' : 'degraded',
+    workers,
+    whatsapp: {
+      active: connections.filter(connection => connection.connectionStatus === 'open').length,
+      tracked: connections.length,
+    },
+  });
+});
+
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {

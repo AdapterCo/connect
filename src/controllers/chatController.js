@@ -5,10 +5,23 @@ const Log = require('../models/Log');
 const Metrics = require('../models/Metrics');
 const { prisma } = require('../config/database');
 const { emitToCompany } = require('../config/socket');
+const stableMessageId = require('../utils/whatsappMessageId');
 
 async function getChats(req, res) {
   try {
-    const chats = await Chat.findForList(req.user.company_id, ['admin', 'supervisor'].includes(req.user.role) ? null : req.user);
+    const allowedUser = ['admin', 'supervisor'].includes(req.user.role) ? null : req.user;
+    if (req.query.limit !== undefined) {
+      const limit = Number(req.query.limit);
+      const after = req.query.after;
+      if (typeof req.query.limit !== 'string' || !Number.isInteger(limit) || limit < 1 || limit > 200
+          || (after !== undefined && (typeof after !== 'string' || !after || after.length > 255))) {
+        return res.status(400).json({ error: 'Paginação inválida.' });
+      }
+      const chats = await Chat.findForList(req.user.company_id, allowedUser, { take: limit + 1, after });
+      const items = chats.slice(0, limit);
+      return res.json({ items, next_cursor: chats.length > limit ? items[items.length - 1].id : null });
+    }
+    const chats = await Chat.findForList(req.user.company_id, allowedUser);
     res.json(chats);
   } catch (error) {
     res.status(500).json({ error: 'Erro ao listar conversas.' });
@@ -93,13 +106,11 @@ async function createChat(req, res) {
 
     await Log.add(`Cliente ${name} (+${cleanPhone}) adicionado ao CRM.`, req.user.company_id);
 
-    // PERFORMANCE: Para novo chat emitir lista completa (necessário para sidebar mostrar novo item)
-    const allChats = await Chat.findForList(req.user.company_id);
+    const finalChat = await Chat.findById(createdChat.id, req.user.company_id);
     const allLogs = await Log.findAll(req.user.company_id);
-    emitToCompany(req.user.company_id, 'chats_updated', allChats);
+    emitToCompany(req.user.company_id, 'chat_updated', finalChat);
     emitToCompany(req.user.company_id, 'logs_updated', allLogs);
 
-    const finalChat = await Chat.findById(createdChat.id, req.user.company_id);
     res.json({ success: true, chat: finalChat });
   } catch (error) {
     res.status(500).json({ error: 'Erro ao criar conversa.' });
@@ -176,7 +187,20 @@ async function sendMessage(req, res) {
       return res.status(404).json({ error: 'Chat não encontrado.' });
     }
 
+    const whatsapp = require('../services/whatsappService');
+    const requestId = req.get('Idempotency-Key');
+    if (requestId && !/^[a-zA-Z0-9_-]{16,128}$/.test(requestId)) {
+      return res.status(400).json({ error: 'Identificador de envio inválido.' });
+    }
+    const messageId = requestId && stableMessageId('panel', req.user.company_id, chat.id, req.user.id, requestId, text, isNote, mediaUrl, mediaType, fileName);
+    const historyId = messageId ? 'panel-' + messageId : undefined;
+    if (historyId) {
+      const existing = await prisma.message.findFirst({ where: { id: historyId, chat_id: chat.id } });
+      if (existing) return res.json({ success: true, message: existing });
+    }
+
     const newMessage = {
+      id: historyId,
       sender: 'attendant',
       sender_id: req.user.id,
       text: text || '',
@@ -189,8 +213,7 @@ async function sendMessage(req, res) {
     };
 
     if (!isNote) {
-      const whatsappService = require('../services/whatsappService');
-      const activeConns = whatsappService.getActiveConnections();
+      const activeConns = whatsapp.getActiveConnections();
       let instanceId = chat.instance_id || 'inst_default';
       const companyId = req.user.company_id;
 
@@ -199,35 +222,59 @@ async function sendMessage(req, res) {
       if (!conn?.sock || conn.connectionStatus !== 'open' || conn.companyId !== companyId) {
         return res.status(503).json({ error: 'A conexao original desta conversa esta desconectada.' });
       }
+      let dispatchStarted = false;
       try {
         const jid = Chat.getRemoteJid(chat);
+        let content = { text };
         if (mediaUrl) {
           const mediaPath = require('../utils/media').mediaPath(mediaUrl);
           if (mediaType === 'image') {
-            await whatsappService.sendMessage(activeInstanceId, jid, { image: { url: mediaPath }, caption: text || undefined });
+            content = { image: { url: mediaPath }, caption: text || undefined };
           } else if (mediaType === 'video') {
-            await whatsappService.sendMessage(activeInstanceId, jid, { video: { url: mediaPath }, caption: text || undefined });
+            content = { video: { url: mediaPath }, caption: text || undefined };
           } else if (mediaType === 'audio') {
-            await whatsappService.sendMessage(activeInstanceId, jid, { audio: { url: mediaPath }, mimetype: 'audio/mp4', ptt: true });
+            content = { audio: { url: mediaPath }, mimetype: 'audio/mp4', ptt: true };
           } else if (mediaType === 'document') {
-            await whatsappService.sendMessage(activeInstanceId, jid, {
+            content = {
               document: { url: mediaPath },
               mimetype: 'application/octet-stream',
               fileName: fileName || 'Arquivo'
-            });
-          } else {
-            await whatsappService.sendMessage(activeInstanceId, jid, { text: text });
+            };
           }
-        } else {
-          await whatsappService.sendMessage(activeInstanceId, jid, { text: text });
         }
+        const result = await whatsapp.sendMessage(activeInstanceId, jid, content, {
+          messageId,
+          beforeDispatch: historyId ? async () => {
+            try {
+              await prisma.manualMessageDispatch.create({ data: { id: historyId, chat_id: chat.id } });
+              dispatchStarted = true;
+            } catch (error) {
+              if (error.code !== 'P2002') throw error;
+              throw Object.assign(new Error('Envio anterior sem confirmação no CRM.'), { code: 'DELIVERY_UNCERTAIN' });
+            }
+          } : undefined,
+        });
+        if (!result && historyId) throw new Error('O WhatsApp não confirmou o envio.');
       } catch (err) {
+        if (dispatchStarted || err.code === 'DELIVERY_UNCERTAIN') {
+          const existing = await prisma.message.findFirst({ where: { id: historyId, chat_id: chat.id } });
+          if (existing) return res.json({ success: true, message: existing });
+          return res.status(409).json({ code: 'DELIVERY_UNCERTAIN', error: 'O envio não foi confirmado. Confira a conversa no WhatsApp antes de enviar de novo.' });
+        }
         console.error('Erro ao enviar mensagem via WhatsApp:', err);
         return res.status(502).json({ error: 'Não foi possível enviar a mensagem pelo WhatsApp. Verifique a conexão e tente novamente.' });
       }
     }
 
-    const createdMsg = await Chat.addMessage(chat.id, newMessage);
+    let createdMsg;
+    try {
+      createdMsg = await Chat.addMessage(chat.id, newMessage);
+    } catch (error) {
+      if (!historyId || error.code !== 'P2002') throw error;
+      const existing = await prisma.message.findFirst({ where: { id: historyId, chat_id: chat.id } });
+      if (!existing) throw error;
+      return res.json({ success: true, message: existing });
+    }
 
     // Um atendente assumiu a conversa: o fluxo automatico nao responde mais.
     if (!isNote) await require('../services/flowService').cancelForHuman(chat.id);
