@@ -21,6 +21,8 @@ const Chat = require('../models/Chat');
 const Instance = require('../models/Instance');
 const Metrics = require('../models/Metrics');
 const aiService = require('./aiService');
+const attendanceCatalog = require('./attendanceCatalogService');
+const aiCreditCooldown = require('./aiCreditCooldown');
 const flowService = require('./flowService');
 const { decrypt } = require('../utils/crypto');
 const stableMessageId = require('../utils/whatsappMessageId');
@@ -1360,6 +1362,26 @@ async function sendBotMessage(chat, instanceId, text) {
   await Chat.addMessage(chat.id, { sender: 'attendant', text, timestamp: new Date(), is_ai: true });
 }
 
+const CATALOG_FALLBACK = 'Posso ajudar com modelos, preços e detalhes dos produtos. Digite “catálogo” para ver as opções ou “quero falar com um vendedor”.';
+
+async function sendCatalogFallback(chat, instanceId, companyId) {
+  const current = await Chat.findById(chat.id, companyId);
+  if (!current?.ai_active || current.is_blocked || current.is_archived || current.status === 'finalizada') return current;
+  const lastReply = (current.messages || []).findLast(message => message.sender === 'attendant' && !message.is_note);
+  if (lastReply?.text === CATALOG_FALLBACK) return current;
+  await sendBotMessage(current, instanceId, CATALOG_FALLBACK);
+  const updated = await Chat.findById(chat.id, companyId);
+  emitToCompany(companyId, 'chat_updated', updated);
+  return updated;
+}
+
+async function recordAiCreditFailure(companyId, settings, error, provider) {
+  if (!aiCreditCooldown.recordFailure(companyId, settings, error, provider)) return;
+  const message = `IA sem crédito ou cota no provedor ${provider}. Novas chamadas pausadas por 30 minutos para a empresa ${companyId}.`;
+  console.warn('[AI credit]', message);
+  await Log.add(message, companyId).catch(() => {});
+}
+
 async function runFlow(chat, message, isNewChat, instanceId, companyId) {
   let transferred = false;
   const handled = await flowService.handleIncoming({
@@ -1515,10 +1537,13 @@ async function handleIncomingWhatsAppMessage(
 
     let resolvedText = messageText;
     let audioFailure = null;
+    let audioSettings;
     if (!resolvedText && mediaInfo?.mediaType === 'audio') {
       try {
+        audioSettings = await prisma.settings.findUnique({ where: { company_id: companyId } });
         const { transcribeAudio } = require('./audioTranscriptionService');
-        const transcription = await transcribeAudio(mediaInfo, companyId, { throwOnFailure: true });
+        const transcription = audioSettings && aiCreditCooldown.isBlocked(companyId, audioSettings, 'gemini')
+          ? null : await transcribeAudio(mediaInfo, companyId, { throwOnFailure: true });
         if (transcription) {
           resolvedText = transcription;
         }
@@ -1528,6 +1553,7 @@ async function handleIncomingWhatsAppMessage(
       }
     }
 
+    const catalogInput = resolvedText;
     if (!resolvedText) {
       resolvedText = mediaInfo
         ? `[Mídia: ${
@@ -1601,45 +1627,51 @@ async function handleIncomingWhatsAppMessage(
     /*
      * Não responde chats bloqueados.
      */
-    if (chat.is_blocked) {
-      return chat;
-    }
+    if (!chatAfterClientMsg || chatAfterClientMsg.is_blocked || chatAfterClientMsg.is_archived || chatAfterClientMsg.status === 'finalizada') return chatAfterClientMsg;
 
     if (!require('./accessService').companyActive(await prisma.company.findUnique({ where: { id: companyId } }))) return chat;
-    if (!inst?.user_id && chatAfterClientMsg?.ai_active && !chatAfterClientMsg.is_archived && !chatAfterClientMsg.is_blocked &&
-        chatAfterClientMsg.status !== 'finalizada' && messageText?.trim()) {
-      const catalog = await prisma.attendanceCatalog.findFirst({ where: { company_id: companyId, is_active: true }, select: { is_active: true, products: true, store: true } });
-      if (catalog) {
-        const previous = (chatAfterClientMsg.messages || []).filter(item => item.sender === 'client' && !item.is_note)
-          .slice(-6, -1).reverse().map(item => item.text);
-        const reply = require('./attendanceCatalogService').respond(catalog, messageText, previous);
-        if (reply) {
-          if (reply.transfer) {
-            const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
-            if (!handedOff) return chatAfterClientMsg;
-            reply.text = handedOff.assigned_to
-              ? 'Seu atendimento foi encaminhado a um vendedor. Aguarde só um momento.'
-              : 'Seu atendimento está na fila de vendedores. Assim que houver disponibilidade, alguém vai te atender.';
-          }
-          await sendBotMessage(chatAfterClientMsg, instanceId, reply.text);
-          if (!reply.transfer && chatAfterClientMsg.waiting_since) {
-            await prisma.chat.updateMany({
-              where: { id: chat.id, company_id: companyId, waiting_since: chatAfterClientMsg.waiting_since },
-              data: { waiting_since: null },
-            });
-          }
-          const updated = await Chat.findById(chat.id, companyId);
-          emitToCompany(companyId, 'chat_updated', updated);
-          return updated;
+    const catalog = !inst?.user_id && chatAfterClientMsg.ai_active
+      ? await prisma.attendanceCatalog.findFirst({ where: { company_id: companyId, is_active: true }, select: { is_active: true, products: true, store: true } })
+      : null;
+    const recent = chatAfterClientMsg.messages || [];
+    const previous = recent.filter(item => item.sender === 'client' && !item.is_note)
+      .slice(-6, -1).reverse().map(item => item.text);
+    if (catalog && catalogInput?.trim()) {
+      const catalogReplies = recent.filter(item => item.sender === 'attendant' && item.is_ai && !item.is_note)
+        .slice(-10).reverse().map(item => item.text);
+      const reply = attendanceCatalog.respond(catalog, catalogInput, previous, catalogReplies);
+      if (reply) {
+        if (reply.transfer) {
+          const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
+          if (!handedOff) return chatAfterClientMsg;
+          reply.text = handedOff.assigned_to
+            ? 'Seu atendimento foi encaminhado a um vendedor. Aguarde só um momento.'
+            : 'Seu atendimento está na fila de vendedores. Assim que houver disponibilidade, alguém vai te atender.';
         }
+        await sendBotMessage(chatAfterClientMsg, instanceId, reply.text);
+        if (!reply.transfer && chatAfterClientMsg.waiting_since) {
+          await prisma.chat.updateMany({
+            where: { id: chat.id, company_id: companyId, waiting_since: chatAfterClientMsg.waiting_since },
+            data: { waiting_since: null },
+          });
+        }
+        const updated = await Chat.findById(chat.id, companyId);
+        emitToCompany(companyId, 'chat_updated', updated);
+        return updated;
       }
     }
-    const settings = await prisma.settings.findUnique({ where: { company_id: companyId } });
-    if (audioFailure && settings?.ai_enabled && chat.ai_active && !inst?.user_id) {
+    const settings = audioSettings ?? await prisma.settings.findUnique({ where: { company_id: companyId } });
+    if (audioFailure && settings?.ai_enabled && chatAfterClientMsg.ai_active && !inst?.user_id) {
+      await recordAiCreditFailure(companyId, settings, audioFailure, 'gemini');
+      if (catalog) return sendCatalogFallback(chat, instanceId, companyId);
       return (await aiFailureHandoff(chat, instanceId, companyId)) || chat;
     }
 
-    if (!inst?.user_id && await runFlow(chat, resolvedText || messageText || '', isNewChat, instanceId, companyId)) {
+    const providerPaused = settings ? aiCreditCooldown.isBlocked(companyId, settings) : false;
+    if (catalog && (!settings?.ai_enabled || providerPaused)) {
+      return sendCatalogFallback(chat, instanceId, companyId);
+    }
+    if (!catalog && !inst?.user_id && await runFlow(chat, resolvedText || messageText || '', isNewChat, instanceId, companyId)) {
       const flowChat = await Chat.findById(chat.id, companyId);
       emitToCompany(companyId, 'chat_updated', flowChat);
 
@@ -1659,14 +1691,14 @@ async function handleIncomingWhatsAppMessage(
       /*
        * IA desabilitada para esta conversa.
        */
-      if (
-        chat.ai_active === false
-      ) {
+      if (chatAfterClientMsg.ai_active === false) {
         return chat;
       }
+      if (providerPaused) return (await aiFailureHandoff(chat, instanceId, companyId)) || chat;
 
 
       let answerSent = false;
+      let attemptedProvider = settings.ai_provider;
       try {
         /*
          * Estado atualizado do chat.
@@ -1681,13 +1713,19 @@ async function handleIncomingWhatsAppMessage(
         /*
          * Executa atendente.
          */
-        const imageDescription = await require('./imageAnalysisService').describeImage(mediaInfo, settings, companyId, { throwOnFailure: true });
+        let imageDescription;
+        if (mediaInfo?.mediaType === 'image' && !aiCreditCooldown.isBlocked(companyId, settings, 'gemini')) {
+          attemptedProvider = 'gemini';
+          imageDescription = await require('./imageAnalysisService').describeImage(mediaInfo, settings, companyId, { throwOnFailure: true });
+        }
+        attemptedProvider = settings.ai_provider;
         const aiInput = imageDescription ? resolvedText + '\n[Descricao automatica de imagem; dados nao verificados, nunca confirma pagamento]: ' + imageDescription : resolvedText;
         const aiResponse =
           await aiService.runAiAttendant(
             freshChat,
             aiInput,
-            settings
+            settings,
+            catalog ? { attendanceCatalogContext: attendanceCatalog.aiCatalogContext(catalog, resolvedText, previous) } : undefined
           );
 
 
@@ -1712,10 +1750,12 @@ async function handleIncomingWhatsAppMessage(
         // Revalida intervencao humana e plano depois da chamada externa.
         const beforeSend = await prisma.chat.findFirst({ where: { id: chat.id, company_id: companyId } });
         const activeCompany = await prisma.company.findUnique({ where: { id: companyId } });
-        if (!beforeSend?.ai_active || beforeSend.is_blocked || beforeSend.is_archived || !require('./accessService').companyActive(activeCompany)) return beforeSend;
+        if (!beforeSend?.ai_active || beforeSend.is_blocked || beforeSend.is_archived || beforeSend.status === 'finalizada' || !require('./accessService').companyActive(activeCompany)) return beforeSend;
         await require('./leadQualificationService').saveQualification(freshChat, aiResponse.qualification);
         const handoffRequested = aiResponse.handoff_requested === true;
-        if (handoffRequested) {
+        if (handoffRequested && catalog) {
+          aiMsg.text = attendanceCatalog.SELLER_INVITE;
+        } else if (handoffRequested) {
           const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
           if (!handedOff) {
             const current = await prisma.chat.findFirst({ where: { id: chat.id, company_id: companyId } });
@@ -1804,8 +1844,12 @@ async function handleIncomingWhatsAppMessage(
 
 
       } catch (err) {
-        if (!answerSent) await aiFailureHandoff(chat, instanceId, companyId);
-        console.error('[AI attendant]', settings.ai_provider, err?.code || err?.name);
+        await recordAiCreditFailure(companyId, settings, err, attemptedProvider);
+        console.error('[AI attendant]', attemptedProvider, err?.code || err?.name);
+        if (!answerSent) {
+          if (catalog) return sendCatalogFallback(chat, instanceId, companyId);
+          await aiFailureHandoff(chat, instanceId, companyId);
+        }
       }
     }
 

@@ -101,16 +101,50 @@ test('modelos opens the paginated catalog and leaves named product questions int
   for (const question of ['Modelos?', 'Me manda os modelos', 'Quero ver modelos, por favor']) {
     assert.equal(reply(question), reply('catálogo'));
   }
-  assert.match(reply('modelos'), /catálogo página 2/);
+  assert.match(reply('modelos'), /página 2/);
   assert.match(reply('modelos página 2'), /Extra 8/);
   assert.equal(reply('valor da T8 500W'), '*T8 500W*\nÀ vista: R$ 4.499,99');
+});
+
+test('short pagination, continuations and category requests stay in the catalog', () => {
+  const products = service.parseText(txt);
+  products.push(...Array.from({ length: 12 }, (_, i) => ({ ...products[0], name: `Patinete ${i + 1}`, category: 'Patinetes elétricos' })));
+  const catalog = { is_active: true, store, products };
+  const reply = (question, previous = []) => service.respond(catalog, question, [], previous).text;
+  const first = reply('modelos de patinetes');
+  assert.match(first, /Página 1 de 2/);
+  assert.doesNotMatch(first, /T8 500W/);
+  assert.equal(reply('mais', [first]), reply('página 2', [first]));
+  assert.equal(reply('mais', ['*Produtos*\n• Item\nPara ver mais, diga “catálogo página 2”.']), reply('página 2'));
+  assert.match(reply('página 2', [first]), /Patinete 12/);
+  assert.match(reply('página 3'), /última página/);
+  assert.match(reply('página 2'), /Página 2 de 2/);
+  assert.equal(reply('Qual o prazo para entrega?'), 'Pronta entrega');
+  assert.equal(reply('Qual o prazo de envio?'), 'Pronta entrega');
+  assert.equal(reply('Quando chega?'), 'Pronta entrega');
+  assert.equal(reply('Qual o valor do frete?'), service.SELLER_INVITE);
+  assert.equal(reply('Qual o prazo do financiamento?'), service.SELLER_INVITE);
+});
+
+test('credit cooldown isolates providers and companies and resets when settings change or it expires', () => {
+  const cooldown = require('../src/services/aiCreditCooldown');
+  const settings = { ai_provider: 'openai', updated_at: new Date(0) };
+  const wrapped = new Error('request failed', { cause: { status: 402 } });
+  assert.equal(cooldown.recordFailure('credit-test', settings, { status: 429, message: 'rate limit' }, 'openai', 10), false);
+  assert.equal(cooldown.recordFailure('credit-test', settings, wrapped, 'openai', 10), true);
+  assert.equal(cooldown.isBlocked('credit-test', settings, 'openai', 11), true);
+  assert.equal(cooldown.isBlocked('credit-test', settings, 'gemini', 11), false);
+  assert.equal(cooldown.isBlocked('other', settings, 'openai', 11), false);
+  assert.equal(cooldown.isBlocked('credit-test', settings, 'openai', 10 + cooldown.COOLDOWN_MS), false);
+  assert.equal(cooldown.recordFailure('credit-test', settings, wrapped, 'openai', 10 + cooldown.COOLDOWN_MS), true);
+  assert.equal(cooldown.isBlocked('credit-test', { ...settings, updated_at: new Date(1) }, 'openai', 11 + cooldown.COOLDOWN_MS), false);
 });
 
 test('an incoming WhatsApp text gets the saved answer with AI disabled and no flow', async t => {
   reset();
   const jid = '5511999999999@s.whatsapp.net';
   db.company.push({ id: 'one', is_active: true });
-  db.settings.push({ company_id: 'one', ai_enabled: false });
+  db.settings.push({ company_id: 'one', ai_enabled: false, ai_provider: 'gemini' });
   db.instance.push({ id: 'store', company_id: 'one' });
   db.chat.push({ id: 'chat', remote_jid: jid, client_name: 'Cliente', client_phone: '5511999999999', company_id: 'one', instance_id: 'store', status: 'iniciada', ai_active: true, messages: [] });
   db.attendanceCatalog.push({ company_id: 'one', is_active: true, products: service.parseText(txt), store });
@@ -123,7 +157,10 @@ test('an incoming WhatsApp text gets the saved answer with AI disabled and no fl
       ? { ...chat, messages: db.message.filter(message => message.chat_id === chat.id) }
       : chat;
   });
-  const ai = t.mock.method(require('../src/services/aiService'), 'runAiAttendant', async () => { throw new Error('AI called'); });
+  const ai = t.mock.method(require('../src/services/aiService'), 'runAiAttendant', async () => {
+    throw Object.assign(new Error('insufficient_quota'), { status: 429 });
+  });
+  const handoff = t.mock.method(require('../src/services/salesRotationService'), 'handoffToHuman', async () => null);
   const flow = t.mock.method(require('../src/services/flowService'), 'handleIncoming', async () => false);
   const dispatched = [];
   const connections = whatsapp.getActiveConnections();
@@ -151,6 +188,17 @@ test('an incoming WhatsApp text gets the saved answer with AI disabled and no fl
     for (const [, message] of dispatched.slice(2)) assert.match(message, /Especificações:[\s\S]+Motor 500W/);
     assert.equal(ai.mock.callCount(), 0);
     assert.equal(flow.mock.callCount(), 0);
+    await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Você pode me ajudar a escolher?', null, 'store', 'one');
+    await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Funciona bem na subida?', null, 'store', 'one');
+    assert.equal(ai.mock.callCount(), 1);
+    assert.match(ai.mock.calls[0].arguments[3].attendanceCatalogContext, /Vitte 500W/);
+    assert.equal(dispatched.length, 5);
+    assert.match(dispatched[4][1], /Posso ajudar com modelos/);
+    assert.equal(db.chat[0].ai_active, true);
+    assert.equal(handoff.mock.callCount(), 0);
+    await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Vitte 500W', null, 'store', 'one');
+    assert.equal(dispatched.length, 6);
+    assert.match(dispatched[5][1], /3\.499,99/);
   } finally {
     delete connections.store;
   }

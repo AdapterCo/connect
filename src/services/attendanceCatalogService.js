@@ -92,41 +92,76 @@ const stripQuery = words => words.replace(MORE_DETAILS, '').replace(/\b\d{1,2}\s
 const showPrice = product => product.cashCents == null ? '' : `À vista: ${money(product.cashCents)}`;
 const showList = items => items.map(product => `• ${product.name}${product.cashCents == null ? '' : ` — ${money(product.cashCents)} à vista`}`).join('\n');
 
-function respond(catalog, input, previousMessages = []) {
+const CATEGORY_ALIASES = [
+  ['patinete', 'patinetes'], ['bicicleta', 'bicicletas', 'bike', 'bikes'],
+  ['scooter', 'scooters'], ['moto', 'motos', 'motocicleta', 'motocicletas'],
+  ['triciclo', 'triciclos'],
+];
+const categoryTokens = value => normalize(value).split(' ').map(word => CATEGORY_ALIASES.find(group => group.includes(word))?.[0] || word);
+
+function renderPage(products, page, category) {
+  const filters = category ? categoryTokens(category) : [];
+  const items = filters.length ? products.filter(item => {
+    const tokens = categoryTokens(item.category + ' ' + item.name);
+    return filters.every(word => tokens.includes(word));
+  }) : products;
+  if (!items.length) return { text: category ? 'Não encontrei modelos nessa categoria. Digite “catálogo” para ver os produtos cadastrados.' : SELLER_INVITE };
+  const limit = 10;
+  const total = Math.ceil(items.length / limit);
+  if (page > total) return { text: 'Você já chegou à última página. Digite “catálogo” para voltar ao início.' };
+  const lines = [category ? `*Catálogo: ${category}*` : '*Catálogo*', `Página ${page} de ${total}`];
+  let group;
+  for (const item of items.slice((page - 1) * limit, page * limit)) {
+    if (group !== item.category) { group = item.category; lines.push(`*${group}*`); }
+    lines.push(showList([item]));
+  }
+  if (page < total) lines.push(`Digite “mais” ou “página ${page + 1}” para continuar.`);
+  return { text: lines.join('\n') };
+}
+
+function respond(catalog, input, previousMessages = [], previousCatalogReplies = []) {
   if (!catalog?.is_active || typeof input !== 'string') return null;
   const words = normalize(input).replace(/\b(\d{1,2}) vezes\b/g, '$1x');
   if (!words) return null;
   if (!/\bnao (?:quero|preciso|gostaria)\b/.test(words) &&
       /\b(?:falar com|me passar para|chama|chame)\s+(?:um |uma |o |a )?(?:vendedor[ae]?|atendente|humano|alguem)\b|^(?:vendedor[ae]?|atendente)$/.test(words)) return { transfer: true };
+  if (/^(?:qual (?:o )?)?prazo$|\b(?:prazo (?:para |de |da |pra )?(?:a |o )?(?:entrega|entregar|envio|chegar)|tempo (?:para |de )?(?:a |o )?(?:entrega|entregar|envio|chegar)|quanto tempo (?:.* )?(?:entrega|entregar|chega|demora)|(?:quando|em quantos dias) (?:.* )?(?:entrega|entregam|entregar|chega|chegar)|demora (?:para |pra )?(?:entregar|chegar))\b/.test(words)) {
+    return { text: 'Pronta entrega' };
+  }
   if (/\b(?:estoque|pronta entrega|disponivel|disponibilidade|frete|prazo|desconto|financiamento|cnh|emplacamento|documentacao)\b/.test(words)) return { text: SELLER_INVITE };
 
   const { products, store } = catalog;
   if (/\b(?:endereco|localizacao|onde fica|onde voces ficam|como chegar)\b/.test(words)) return { text: store.address || SELLER_INVITE };
   if (/\b(?:horario|que horas|a que horas|abre|fecha|funcionamento)\b/.test(words)) return { text: store.hours || SELLER_INVITE };
   if (/\b(?:formas? de pagamento|meios? de pagamento|como pagar|como posso pagar|aceita(?:m)? pix|aceita(?:m)? cartao)\b/.test(words)) return { text: store.payments || SELLER_INVITE };
-  const page = /^(?:mais (?:modelos|produtos)|(?:catalogo|modelos) pagina)\s+(\d{1,2})$/.exec(words);
-  const models = /^(?:(?:me manda|me mostra|me envie|quero ver|pode mandar|pode me mostrar) )?(?:os )?modelos(?: por favor)?$/.test(words);
-  if (page || models || /\b(?:catalogo|lista de produtos|quais produtos|quais modelos)\b/.test(words)) {
-    if (!products.length) return { text: SELLER_INVITE };
-    const limit = 10;
-    const offset = page ? (Math.max(1, Number(page[1])) - 1) * limit : 0;
-    const slice = products.slice(offset, offset + limit);
-    if (!slice.length) return { text: 'Não há mais modelos nessa página. Digite “catálogo” para voltar ao início.' };
-    const lines = [];
-    let group;
-    for (const item of slice) {
-      if (group !== item.category) { group = item.category; lines.push(`*${group}*`); }
-      lines.push(showList([item]));
+  const page = /^(?:mais (?:modelos|produtos)|(?:(?:catalogo|modelos) )?pagina)\s+(\d{1,2})$/.exec(words);
+  const next = /^(?:mais(?: modelos| produtos)?|(?:proxima|seguinte)(?: pagina)?|pagina seguinte)(?: por favor)?$/.test(words);
+  if (page || next) {
+    let previous;
+    for (const text of previousCatalogReplies) {
+      const current = /^\*Catálogo(?:: ([^*\n]+))?\*\nPágina (\d+) de \d+/u.exec(text);
+      if (current) { previous = { category: current[1], page: Number(current[2]) }; break; }
+      const legacy = /\nPara ver mais, diga “catálogo página (\d+)”\.$/u.exec(text);
+      if (legacy) { previous = { page: Number(legacy[1]) - 1 }; break; }
     }
-    if (products.length > offset + limit) lines.push(`Para ver mais, diga “catálogo página ${Math.floor(offset / limit) + 2}”.`);
-    return { text: lines.join('\n') };
+    const category = words.startsWith('catalogo pagina') ? '' : previous?.category;
+    return renderPage(products, page ? Math.max(1, Number(page[1])) : (previous?.page || 0) + 1, category);
   }
+  const category = /^(?:(?:quais|me manda os|me mostra os|quero ver os) )?(?:modelos|catalogo|lista) (?:de|da|do) (.{1,80})$/.exec(words.replace(/ por favor$/, ''))?.[1];
+  if (category && /^(?:produtos|modelos|loja)$/.test(category)) return renderPage(products, 1);
+  if (category && (categoryTokens(category).some(word => CATEGORY_ALIASES.some(([name]) => name === word)) || !findMatches(products, category).length)) {
+    return renderPage(products, 1, category);
+  }
+  const categoryOnly = categoryTokens(words);
+  if (categoryOnly.length === 1 && CATEGORY_ALIASES.some(([name]) => name === categoryOnly[0])) return renderPage(products, 1, words);
+  const models = /^(?:(?:me manda|me mostra|me envie|quero ver|pode mandar|pode me mostrar) )?(?:os )?modelos(?: por favor)?$/.test(words);
+  if (!category && (models || /\b(?:catalogo|lista de produtos|quais produtos|quais modelos)\b/.test(words))) return renderPage(products, 1);
 
   const parcel = /\b(?:parcelas?|parcelamento|parcelad[oa]|cartao|\d+\s*x)\b/.test(words);
   const warranty = /\bgarantia\b/.test(words);
   const specs = words.split(' ').some(word => SPEC_WORD.test(word)) || MORE_DETAILS.test(words);
   const price = /\b(?:preco|valor|quanto|custa|vista|pix)\b/.test(words);
-  const query = stripQuery(words);
+  const query = category || stripQuery(words);
   let matches = findMatches(products, query);
   if (!matches.length && !query && (parcel || warranty || specs || price)) {
     for (const message of previousMessages.slice(0, 5)) {
@@ -160,4 +195,13 @@ function respond(catalog, input, previousMessages = []) {
   return { text: [...new Set(lines)].join('\n') };
 }
 
-module.exports = { MAX_TEXT, SELLER_INVITE, CatalogError, parseText, storeDetails, respond };
+function aiCatalogContext(catalog, question, previousMessages) {
+  const matched = [question, ...previousMessages.slice(0, 5)].flatMap(text => findMatches(catalog.products, stripQuery(normalize(text))));
+  const products = [...new Set(matched)].slice(0, 4).map(item => ({
+    name: item.name, price: showPrice(item), warranty: item.warranty, specs: item.specs.slice(0, 500),
+    installments: item.installments.map(option => `${option.count}x de ${money(option.cents)}`),
+  }));
+  return JSON.stringify({ store: catalog.store, products });
+}
+
+module.exports = { MAX_TEXT, SELLER_INVITE, CatalogError, parseText, storeDetails, respond, aiCatalogContext };
