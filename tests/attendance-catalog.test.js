@@ -106,6 +106,30 @@ test('modelos opens the paginated catalog and leaves named product questions int
   assert.equal(reply('valor da T8 500W'), '*T8 500W*\nÀ vista: R$ 4.499,99');
 });
 
+test('family names include every variant even when a product exactly matches the family name', () => {
+  const products = service.parseText([
+    '1. Cytron', '- À vista: R$ 11.599,99',
+    '2. Cytron Geração 2 AG 22', '- À vista: R$ 9.299,99', '- Parcelas: 10x R$ 1.069,00',
+    ...Array.from({ length: 7 }, (_, i) => `${i + 3}. Cytron V${i + 1}\n- À vista: R$ 10.500,00`),
+    '10. Outro modelo', '- À vista: R$ 4.499,99',
+  ].join('\n'));
+  const catalog = { is_active: true, store, products };
+  const list = service.respond(catalog, 'Quanto custa a Cytron?').text;
+  assert.match(list, /1\. Cytron Geração 2 AG 22 — R\$ 9\.299,99 à vista/);
+  assert.match(list, /9\. Cytron — R\$ 11\.599,99 à vista/);
+  assert.doesNotMatch(list, /Outro modelo/);
+  assert.equal(service.respond(catalog, 'Cytron').text, list);
+  assert.equal(service.respond(catalog, 'Cytron Geração 2 AG 22').text, '*Cytron Geração 2 AG 22*\nÀ vista: R$ 9.299,99');
+
+  const missing = service.respond(catalog, '10', ['Cytron'], [list]).text;
+  assert.match(missing, /Essa opção não está disponível/);
+  const selected = service.respond(catalog, 'opção 1', ['10', 'Cytron'], [missing, list]).text;
+  assert.equal(selected, '*Cytron Geração 2 AG 22*\nÀ vista: R$ 9.299,99');
+  const installments = service.respond(catalog, 'no cartão?', ['opção 1', 'Cytron'], [selected, list]);
+  assert.match(installments.text, /Cytron Geração 2 AG 22[\s\S]*10x de R\$ 1\.069,00/);
+  assert.equal(service.respond(catalog, '9', ['Cytron'], [list]).text, '*Cytron*\nÀ vista: R$ 11.599,99');
+});
+
 test('short pagination, continuations and category requests stay in the catalog', () => {
   const products = service.parseText(txt);
   products.push(...Array.from({ length: 12 }, (_, i) => ({ ...products[0], name: `Patinete ${i + 1}`, category: 'Patinetes elétricos' })));

@@ -76,13 +76,19 @@ function storeDetails(input) {
 
 const contains = (sentence, phrase) => (' ' + sentence + ' ').includes(' ' + phrase + ' ');
 function findMatches(products, words) {
-  const full = products.filter(item => contains(words, normalize(item.name)));
-  if (full.length) return full.filter(item => !full.some(other => other !== item && contains(normalize(other.name), normalize(item.name))));
+  if (!words) return [];
+  const indexed = products.map(product => ({ product, name: normalize(product.name) }));
+  const inFamily = (name, family) => name === family || name.startsWith(family + ' ');
+  // Um nome exato pode também ser o prefixo das variantes publicadas.
+  const prefix = indexed.filter(item => inFamily(item.name, words));
+  if (prefix.length) return prefix.map(item => item.product);
+  const full = indexed.filter(item => contains(words, item.name));
+  if (full.length) {
+    const specific = full.filter(item => !full.some(other => other !== item && contains(other.name, item.name)));
+    return indexed.filter(item => specific.some(match => inFamily(item.name, match.name))).map(item => item.product);
+  }
   const tokens = words.split(' ').filter(word => word.length > 2 || /\d/.test(word));
-  return tokens.length ? products.filter(item => {
-    const name = normalize(item.name);
-    return tokens.every(word => contains(name, word));
-  }) : [];
+  return tokens.length ? indexed.filter(item => tokens.every(word => contains(item.name, word))).map(item => item.product) : [];
 }
 
 const SPEC_WORD = /^(?:ficha|dados|caracteristicas?|informacao|informacoes|detalhes?|especificacao|especificacoes|autonomia|bateria|motor|potencia|velocidade|carga|cores)$/;
@@ -91,6 +97,24 @@ const MORE_DETAILS = /\b(?:fala|fale|conta|conte) mais\b/;
 const stripQuery = words => words.replace(MORE_DETAILS, '').replace(/\b\d{1,2}\s*x\b/g, '').split(' ').filter(word => word && !QUERY_WORDS.test(word) && !SPEC_WORD.test(word)).join(' ');
 const showPrice = product => product.cashCents == null ? '' : `À vista: ${money(product.cashCents)}`;
 const showList = items => items.map(product => `• ${product.name}${product.cashCents == null ? '' : ` — ${money(product.cashCents)} à vista`}`).join('\n');
+const VARIANT_PROMPT = 'Qual destes modelos você quer consultar?';
+const INVALID_CHOICE = 'Essa opção não está disponível. Responda com um número da última lista ou com o nome completo do modelo.';
+const choice = words => /^(?:(?:opcao|numero) )?(\d{1,3})$/.exec(words);
+
+function showVariants(matches) {
+  const sorted = [...matches].sort((a, b) =>
+    (a.cashCents ?? Infinity) - (b.cashCents ?? Infinity) || a.name.localeCompare(b.name, 'pt-BR'));
+  const rows = sorted.map((item, index) =>
+    `${index + 1}. ${item.name}${item.cashCents == null ? '' : ` — ${money(item.cashCents)} à vista`}`);
+  return [VARIANT_PROMPT, ...rows, 'Responda com o número da opção ou com o nome completo.'].join('\n');
+}
+
+function readChoice(products, latestReply, number) {
+  if (!latestReply?.startsWith(VARIANT_PROMPT + '\n')) return undefined;
+  const line = latestReply.split('\n').find(text => text.startsWith(number + '. '));
+  const name = line?.slice(String(number).length + 2).replace(/ — R\$ [\d.]+,\d{2} à vista$/, '');
+  return products.find(item => item.name === name) || null;
+}
 
 const CATEGORY_ALIASES = [
   ['patinete', 'patinetes'], ['bicicleta', 'bicicletas', 'bike', 'bikes'],
@@ -162,11 +186,22 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
   const specs = words.split(' ').some(word => SPEC_WORD.test(word)) || MORE_DETAILS.test(words);
   const price = /\b(?:preco|valor|quanto|custa|vista|pix)\b/.test(words);
   const query = category || stripQuery(words);
-  let matches = findMatches(products, query);
+  const latestReply = previousCatalogReplies[0];
+  const requestedChoice = choice(words);
+  const choiceList = latestReply === INVALID_CHOICE
+    ? previousCatalogReplies.find(text => text.startsWith(VARIANT_PROMPT + '\n'))
+    : latestReply;
+  const selected = requestedChoice ? readChoice(products, choiceList, Number(requestedChoice[1])) : undefined;
+  if (selected === null) return { text: INVALID_CHOICE };
+  let matches = selected ? [selected] : (requestedChoice ? [] : findMatches(products, query));
   if (!matches.length && !query && (parcel || warranty || specs || price)) {
     for (const message of previousMessages.slice(0, 5)) {
       if (typeof message !== 'string') continue;
-      const priorMatches = findMatches(products, stripQuery(normalize(message)));
+      const priorWords = normalize(message);
+      const namedReply = choice(priorWords) && /^\*([^*\n]+)\*\n/u.exec(latestReply || '')?.[1];
+      const priorMatches = namedReply
+        ? products.filter(item => item.name === namedReply)
+        : (choice(priorWords) ? [] : findMatches(products, stripQuery(priorWords)));
       if (priorMatches.length) { matches = priorMatches; break; }
     }
   }
@@ -174,7 +209,7 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
     if (price || parcel || warranty || specs) return { text: query ? SELLER_INVITE : 'Qual modelo você quer consultar?' };
     return null;
   }
-  if (matches.length > 1) return { text: `Qual destes modelos você quer consultar?\n${showList(matches.slice(0, 6))}` };
+  if (matches.length > 1) return { text: showVariants(matches) };
   const [product] = matches;
   const lines = [`*${product.name}*`];
   if (parcel) {
