@@ -41,8 +41,8 @@ test('answers in free text, follows up on the last model and never fabricates in
   assert.match(reply('E em 12x?', ['Vitte 500W']).text, /vendedor/);
   assert.match(reply('quanto é a T8?').text, /T8 500W[\s\S]*T8 800W/);
   assert.equal(reply('quanto custa a T8 900W?').text, service.SELLER_INVITE);
-  assert.equal(reply('onde fica a loja?').text, store.address);
-  assert.equal(reply('vocês aceitam cartão?').text, store.payments);
+  assert.ok(reply('onde fica a loja?').text.startsWith(store.address));
+  assert.ok(reply('vocês aceitam cartão?').text.startsWith(store.payments));
   assert.equal(reply('T8 500W pronta entrega?').text, service.SELLER_INVITE);
   assert.match(reply('qual a autonomia da T8 500W?').text, /vendedor/);
   assert.match(reply('qual a autonomia da Vitte 500W?').text, /Autonomia 20 a 25 km/);
@@ -87,7 +87,7 @@ test('technical follow-ups recognize information, details and specifications aft
   const catalog = { is_active: true, store, products: service.parseText(txt) };
   for (const question of ['informações', 'detalhes', 'especificações', 'Me passa as especificações técnicas', 'Me conta mais']) {
     const reply = service.respond(catalog, question, ['no cartão?', 'T8 500W', 'valor T8?']);
-    assert.match(reply.text, /^\*T8 500W\*\nEspecificações:\n• Motor 500W$/, question);
+    assert.match(reply.text, /^\*T8 500W\*\nEspecificações:\n• Motor 500W\n\nQuer ver o preço ou as opções no cartão\?$/, question);
   }
   assert.match(service.respond(catalog, 'informações da Vitte 500W').text, /Lítio 48V 20Ah/);
   assert.equal(service.respond(catalog, 'informações').text, 'Qual modelo você quer consultar?');
@@ -103,7 +103,7 @@ test('modelos opens the paginated catalog and leaves named product questions int
   }
   assert.match(reply('modelos'), /página 2/);
   assert.match(reply('modelos página 2'), /Extra 8/);
-  assert.equal(reply('valor da T8 500W'), '*T8 500W*\nÀ vista: R$ 4.499,99');
+  assert.match(reply('valor da T8 500W'), /^\*T8 500W\*\nÀ vista: R\$ 4\.499,99/);
 });
 
 test('family names include every variant even when a product exactly matches the family name', () => {
@@ -119,15 +119,33 @@ test('family names include every variant even when a product exactly matches the
   assert.match(list, /9\. Cytron — R\$ 11\.599,99 à vista/);
   assert.doesNotMatch(list, /Outro modelo/);
   assert.equal(service.respond(catalog, 'Cytron').text, list);
-  assert.equal(service.respond(catalog, 'Cytron Geração 2 AG 22').text, '*Cytron Geração 2 AG 22*\nÀ vista: R$ 9.299,99');
+  assert.match(service.respond(catalog, 'Cytron Geração 2 AG 22').text, /^\*Cytron Geração 2 AG 22\*\nÀ vista: R\$ 9\.299,99/);
 
   const missing = service.respond(catalog, '10', ['Cytron'], [list]).text;
   assert.match(missing, /Essa opção não está disponível/);
   const selected = service.respond(catalog, 'opção 1', ['10', 'Cytron'], [missing, list]).text;
-  assert.equal(selected, '*Cytron Geração 2 AG 22*\nÀ vista: R$ 9.299,99');
+  assert.match(selected, /^\*Cytron Geração 2 AG 22\*\nÀ vista: R\$ 9\.299,99/);
   const installments = service.respond(catalog, 'no cartão?', ['opção 1', 'Cytron'], [selected, list]);
   assert.match(installments.text, /Cytron Geração 2 AG 22[\s\S]*10x de R\$ 1\.069,00/);
-  assert.equal(service.respond(catalog, '9', ['Cytron'], [list]).text, '*Cytron*\nÀ vista: R$ 11.599,99');
+  assert.match(service.respond(catalog, '9', ['Cytron'], [list]).text, /^\*Cytron\*\nÀ vista: R\$ 11\.599,99/);
+});
+
+test('catalog guides customers to payment and hands off only after confirmed buying intent', () => {
+  const catalog = { is_active: true, store, products: service.parseText(txt) };
+  const reply = (question, previous = [], replies = []) => service.respond(catalog, question, previous, replies);
+  assert.match(reply('quanto custa a Vitte 500W?').text, /prefere à vista ou quer ver as opções no cartão/);
+  const card = reply('no cartão?', ['Vitte 500W']).text;
+  assert.match(card, /Quer seguir com a compra desse modelo\?$/);
+  const accepted = reply('sim', ['no cartão?', 'Vitte 500W'], [card]);
+  assert.match(accepted.text, /como prefere pagar/);
+  assert.equal(accepted.transfer, undefined);
+  assert.deepEqual(reply('Pix', ['sim', 'no cartão?', 'Vitte 500W'], [accepted.text]), {
+    transfer: true, qualification: { product: 'Vitte 500W', catalog_confirmed: true, payment: 'Pix', purchase_confirmed: true },
+  });
+  assert.equal(reply('quero comprar a Vitte 500W no Pix').qualification.payment, 'Pix');
+  assert.equal(reply('quanto custa a Vitte 500W no Pix?').transfer, undefined);
+  assert.equal(reply('Como posso comprar a Vitte 500W?').transfer, undefined);
+  assert.match(reply('vou pensar').text, /Tudo bem/);
 });
 
 test('short pagination, continuations and category requests stay in the catalog', () => {

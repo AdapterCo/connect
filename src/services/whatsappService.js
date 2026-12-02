@@ -1647,6 +1647,7 @@ async function handleIncomingWhatsAppMessage(
       }
       if (reply) {
         if (reply.transfer) {
+          if (reply.qualification) await require('./leadQualificationService').saveQualification(chatAfterClientMsg, reply.qualification);
           const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
           if (!handedOff) return chatAfterClientMsg;
           reply.text = handedOff.assigned_to

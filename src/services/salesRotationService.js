@@ -387,7 +387,7 @@ async function rotateIdleChats(now = new Date()) {
     status: 'iniciada', is_archived: false, is_blocked: false,
     company: { is_active: true }, instance: { user_id: null },
     messages: {
-      some: HUMAN_ACTIVITY,
+      some: { ...HUMAN_ACTIVITY, id: { not: { startsWith: 'wa-import-' } } },
       none: { ...HUMAN_ACTIVITY, timestamp: { gt: idleSince } }
     }
   }, select: { id: true, company_id: true }, take: 100 });

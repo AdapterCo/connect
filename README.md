@@ -73,6 +73,8 @@ curl -fsS http://127.0.0.1:3009/health
 Operacao:
 
 - Consulte `/health/operations` para acompanhar a última execução bem-sucedida dos serviços de fundo e a contagem de conexões WhatsApp ativas.
+- Após uma indisponibilidade, rode `node scripts/recover-unanswered-leads.js --company "Nome da empresa" --instance "Nome da linha" --from AAAA-MM-DDT00:00:00-03:00 --to AAAA-MM-DDT00:00:00-03:00`. O padrão apenas lista as conversas registradas e separa respostas humanas, automáticas e ausência de resposta. Após revisar, acrescente `--apply` para enfileirar as elegíveis sem resposta, ou `--include-bot-only` para também incluir conversas que só receberam automação.
+- Para mensagens que só chegaram ao celular, em **Conexões WhatsApp → Recuperar histórico por TXT**, selecione uma linha da loja e importe a exportação sem mídia de uma conversa individual. A prévia não grava dados. Os textos antigos não disparam respostas. O rodízio é opcional para contatos elegíveis sem resposta posterior.
 - Se um agendamento ficar com envio não confirmado, confira a conversa no WhatsApp antes de criar um novo agendamento. O worker não repete operações nesse estado.
 - Rode **uma unica replica** do app: rodizio de vendedores, agendamentos, cobrancas, presenca e sockets do WhatsApp ficam em memoria no processo.
 - Faca backup do Postgres e dos volumes `auth_data` (sessoes do WhatsApp) e `uploads_data` (midias).

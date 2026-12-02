@@ -95,6 +95,10 @@ function findMatches(products, words) {
 const SPEC_WORD = /^(?:ficha|dados|caracteristicas?|informacao|informacoes|detalhes?|especificacao|especificacoes|autonomia|bateria|motor|potencia|velocidade|carga|cores)$/;
 const QUERY_WORDS = /^(?:oi|ola|bom|boa|dia|noite|tarde|qual|quais|quanto|quantos|custa|preco|valor|fica|sai|seria|do|da|de|no|na|o|a|os|as|e|em|por|favor|quero|pode|gostaria|saber|sobre|tem|voces|me|diz|dizer|fale|fala|passa|passar|envia|enviar|mais|modelo|produto|tecnic[oa]s?|garantia|parcelas?|parcelad[oa]|parcelamento|cartao|credito|pix|vista|dinheiro|peso|suporta|km|faz|anda|dura|como|funciona|manda|mostra|ver|um|uma|dele|dela|ele|ela|esse|essa|desse|dessa)$/;
 const MORE_DETAILS = /\b(?:fala|fale|conta|conte) mais\b/;
+const PURCHASE_REQUEST = /\b(?:quero|vou|gostaria de|vamos|pode) (?:comprar|fechar|levar|ficar com)\b/;
+const PURCHASE_QUESTION = 'Quer seguir com a compra desse modelo?';
+const PURCHASE_PAYMENT = 'Para avançar com a compra, como prefere pagar: Pix, dinheiro ou cartão?';
+const PAYMENT = { pix: 'Pix', dinheiro: 'Dinheiro', cartao: 'Cartão' };
 const stripQuery = words => words.replace(MORE_DETAILS, '').replace(/\b\d{1,2}\s*x\b/g, '').split(' ').filter(word => word && !QUERY_WORDS.test(word) && !SPEC_WORD.test(word)).join(' ');
 const showPrice = product => product.cashCents == null ? '' : `À vista: ${money(product.cashCents)}`;
 const showList = items => items.map(product => `• ${product.name}${product.cashCents == null ? '' : ` — ${money(product.cashCents)} à vista`}`).join('\n');
@@ -141,6 +145,7 @@ function renderPage(products, page, category) {
     lines.push(showList([item]));
   }
   if (page < total) lines.push(`Digite “mais” ou “página ${page + 1}” para continuar.`);
+  lines.push('Qual modelo chamou sua atenção?');
   return { text: lines.join('\n') };
 }
 
@@ -153,15 +158,18 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
   }
   if (!/\bnao (?:quero|preciso|gostaria)\b/.test(words) &&
       /\b(?:falar com|me passar para|chama|chame)\s+(?:um |uma |o |a )?(?:vendedor[ae]?|atendente|humano|alguem)\b|^(?:vendedor[ae]?|atendente)$/.test(words)) return { transfer: true };
+  if (/^(?:vou pensar|so (?:estou )?(?:olhando|pesquisando)|nao quero comprar)(?: por enquanto)?$/.test(words)) {
+    return { text: 'Tudo bem! Se quiser comparar modelos ou tirar alguma dúvida, estou por aqui.' };
+  }
   if (/^(?:qual (?:o )?)?prazo$|\b(?:prazo (?:para |de |da |pra )?(?:a |o )?(?:entrega|entregar|envio|chegar)|tempo (?:para |de )?(?:a |o )?(?:entrega|entregar|envio|chegar)|quanto tempo (?:.* )?(?:entrega|entregar|chega|demora)|(?:quando|em quantos dias) (?:.* )?(?:entrega|entregam|entregar|chega|chegar)|demora (?:para |pra )?(?:entregar|chegar))\b/.test(words)) {
     return { text: 'Pronta entrega' };
   }
   if (/\b(?:estoque|pronta entrega|disponivel|disponibilidade|frete|prazo|desconto|financiamento|cnh|emplacamento|documentacao)\b/.test(words)) return { text: SELLER_INVITE };
 
   const { products, store } = catalog;
-  if (/\b(?:endereco|localizacao|onde fica|onde voces ficam|como chegar)\b/.test(words)) return { text: store.address || SELLER_INVITE };
-  if (/\b(?:horario|que horas|a que horas|abre|fecha|funcionamento)\b/.test(words)) return { text: store.hours || SELLER_INVITE };
-  if (/\b(?:formas? de pagamento|meios? de pagamento|como pagar|como posso pagar|aceita(?:m)? pix|aceita(?:m)? cartao)\b/.test(words)) return { text: store.payments || SELLER_INVITE };
+  if (/\b(?:endereco|localizacao|onde fica|onde voces ficam|como chegar)\b/.test(words)) return { text: store.address ? store.address + '\n\nQuer ver alguns modelos antes de passar na loja?' : SELLER_INVITE };
+  if (/\b(?:horario|que horas|a que horas|abre|fecha|funcionamento)\b/.test(words)) return { text: store.hours ? store.hours + '\n\nJá tem algum modelo em mente para a sua visita?' : SELLER_INVITE };
+  if (/\b(?:formas? de pagamento|meios? de pagamento|como pagar|como posso pagar|aceita(?:m)? pix|aceita(?:m)? cartao)\b/.test(words)) return { text: store.payments ? store.payments + '\n\nQual modelo você quer que eu consulte para você?' : SELLER_INVITE };
   const page = /^(?:mais (?:modelos|produtos)|(?:(?:catalogo|modelos) )?pagina)\s+(\d{1,2})$/.exec(words);
   const next = /^(?:mais(?: modelos| produtos)?|(?:proxima|seguinte)(?: pagina)?|pagina seguinte)(?: por favor)?$/.test(words);
   if (page || next) {
@@ -189,8 +197,16 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
   const warranty = /\bgarantia\b/.test(words);
   const specs = words.split(' ').some(word => SPEC_WORD.test(word)) || MORE_DETAILS.test(words);
   const price = /\b(?:preco|valor|quanto|custa|vista|pix)\b/.test(words);
-  const query = category || stripQuery(words);
   const latestReply = previousCatalogReplies[0];
+  const explicitPurchase = PURCHASE_REQUEST.test(words) && !/\bnao (?:quero|vou|gostaria|vamos|pode)\b/.test(words)
+    && !/\b(?:como|posso|sera que|quanto|preco|valor|custa)\b/.test(words) && !input.includes('?');
+  const acceptedPurchase = latestReply?.endsWith(PURCHASE_QUESTION) && /^(?:sim|quero|pode|claro|confirmo|fechado|vamos)$/.test(words);
+  const paymentReply = /^(?:(?:prefiro|vou pagar|pago|pode ser) )?(?:(?:no|em|com|via) )?(pix|dinheiro|cartao)(?: de credito)?$/.exec(words);
+  const continuedPurchase = latestReply?.endsWith(PURCHASE_PAYMENT) && paymentReply;
+  const buying = explicitPurchase || acceptedPurchase || continuedPurchase;
+  const paymentOptions = new Set(explicitPurchase ? words.match(/\b(?:pix|dinheiro|cartao)\b/g) : paymentReply?.slice(1));
+  const payment = paymentOptions.size === 1 ? PAYMENT[[...paymentOptions][0]] : undefined;
+  const query = category || (acceptedPurchase || continuedPurchase ? '' : stripQuery(explicitPurchase ? words.replace(PURCHASE_REQUEST, ' ') : words));
   const requestedChoice = choice(words);
   const choiceList = latestReply === INVALID_CHOICE
     ? previousCatalogReplies.find(text => text.startsWith(VARIANT_PROMPT + '\n'))
@@ -198,7 +214,11 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
   const selected = requestedChoice ? readChoice(products, choiceList, Number(requestedChoice[1])) : undefined;
   if (selected === null) return { text: INVALID_CHOICE };
   let matches = selected ? [selected] : (requestedChoice ? [] : findMatches(products, query));
-  if (!matches.length && !query && (parcel || warranty || specs || price)) {
+  if (!matches.length && buying && !query) {
+    const model = /^\*([^*\n]+)\*\n/u.exec(latestReply || '')?.[1];
+    if (model) matches = products.filter(item => item.name === model);
+  }
+  if (!matches.length && !query && (parcel || warranty || specs || price || buying)) {
     for (const message of previousMessages.slice(0, 5)) {
       if (typeof message !== 'string') continue;
       const priorWords = normalize(message);
@@ -210,11 +230,16 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
     }
   }
   if (!matches.length) {
+    if (buying) return { text: 'Qual modelo você quer comprar? Posso conferir os dados e ajudar com o próximo passo.' };
     if (price || parcel || warranty || specs) return { text: query ? SELLER_INVITE : 'Qual modelo você quer consultar?' };
     return null;
   }
   if (matches.length > 1) return { text: showVariants(matches) };
   const [product] = matches;
+  if (buying) {
+    if (!payment) return { text: `*${product.name}*\n${PURCHASE_PAYMENT}` };
+    return { transfer: true, qualification: { product: product.name, catalog_confirmed: true, payment, purchase_confirmed: true } };
+  }
   const lines = [`*${product.name}*`];
   if (parcel) {
     const requested = words.match(/\b(\d{1,2})\s*x\b/);
@@ -231,6 +256,12 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
   }
   if (price || (!parcel && !warranty && !specs)) lines.push(showPrice(product) || SELLER_INVITE);
   if (!parcel && !warranty && !specs && !price && product.warranty) lines.push(`Garantia: ${product.warranty}`);
+  if (!lines.includes(SELLER_INVITE)) {
+    const question = parcel ? PURCHASE_QUESTION
+      : specs || warranty ? 'Quer ver o preço ou as opções no cartão?'
+        : /\b(?:pix|dinheiro)\b/.test(words) ? PURCHASE_QUESTION : product.installments.length ? 'Você prefere à vista ou quer ver as opções no cartão?' : PURCHASE_QUESTION;
+    if (!latestReply?.endsWith(question)) lines.push('', question);
+  }
   return { text: [...new Set(lines)].join('\n') };
 }
 

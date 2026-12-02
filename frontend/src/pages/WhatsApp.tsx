@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAuthStore } from '../stores/authStore';
 import api from '../services/api';
+import WhatsAppHistoryRecovery from '../components/WhatsAppHistoryRecovery';
 
 export default function WhatsApp() {
   const { instances, fetchInstances, users, fetchUsers } = useAppStore();
@@ -9,6 +10,7 @@ export default function WhatsApp() {
   const [newInstanceName, setNewInstanceName] = useState('');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [qrInstanceId, setQrInstanceId] = useState<string | null>(null);
+  const [showRecovery, setShowRecovery] = useState(false);
   const qrInstance = instances.find(i => i.id === qrInstanceId);
   const showQr = qrInstanceId !== null && qrInstance?.status !== 'open';
   const isManager = currentUser?.role === 'admin' || currentUser?.role === 'supervisor';
@@ -63,6 +65,15 @@ export default function WhatsApp() {
     <div className="page">
       <h2 className="text-2xl font-bold mb-2">Conexões WhatsApp</h2>
       <p className="text-gray-400 mb-6">Cadastre e gerencie múltiplos chips de WhatsApp integrados ao CRM.</p>
+
+      {isManager && (
+        <div className="mb-6">
+          <button type="button" className="btn btn-secondary" onClick={() => setShowRecovery(value => !value)} aria-expanded={showRecovery}>
+            {showRecovery ? 'Fechar recuperação' : 'Recuperar histórico por TXT'}
+          </button>
+          {showRecovery && <WhatsAppHistoryRecovery instances={instances.filter(instance => !instance.user_id)} />}
+        </div>
+      )}
 
       {isManager && (
         <div className="bg-gray-800 border border-gray-700 rounded-lg p-4 mb-6">
