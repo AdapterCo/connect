@@ -1640,6 +1640,11 @@ async function handleIncomingWhatsAppMessage(
       const catalogReplies = recent.filter(item => item.sender === 'attendant' && item.is_ai && !item.is_note)
         .slice(-10).reverse().map(item => item.text);
       const reply = attendanceCatalog.respond(catalog, catalogInput, previous, catalogReplies);
+      if (reply?.text !== attendanceCatalog.ASSISTANT_INTRO && !catalogReplies.length &&
+          !await prisma.message.findFirst({ where: { chat_id: chat.id, sender: 'attendant', is_ai: true, is_note: false }, select: { id: true } })) {
+        // Uma mensagem separada preserva respostas exatas e a lista numerada de modelos.
+        await sendBotMessage(chatAfterClientMsg, instanceId, attendanceCatalog.ASSISTANT_INTRO);
+      }
       if (reply) {
         if (reply.transfer) {
           const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);

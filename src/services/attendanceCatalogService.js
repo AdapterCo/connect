@@ -1,6 +1,7 @@
 const MAX_TEXT = 200_000;
 const MAX_PRODUCTS = 200;
 const SELLER_INVITE = 'Para confirmar isso, é só me responder: quero falar com um vendedor.';
+const ASSISTANT_INTRO = 'Olá! Sou o assistente virtual da loja. Posso responder perguntas sobre modelos, preços, formas de pagamento, endereço e horário. Pode mandar sua pergunta!';
 const STORE_LIMITS = { address: 400, hours: 200, payments: 300 };
 const normalize = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const formatMoney = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -147,6 +148,9 @@ function respond(catalog, input, previousMessages = [], previousCatalogReplies =
   if (!catalog?.is_active || typeof input !== 'string') return null;
   const words = normalize(input).replace(/\b(\d{1,2}) vezes\b/g, '$1x');
   if (!words) return null;
+  if (/^(?:(?:oi+|ola|opa|e ai)(?: (?:bom dia|boa tarde|boa noite))?|bom dia|boa tarde|boa noite)(?: (?:tudo bem|tudo bom|tudo certo))?$/.test(words)) {
+    return { text: ASSISTANT_INTRO };
+  }
   if (!/\bnao (?:quero|preciso|gostaria)\b/.test(words) &&
       /\b(?:falar com|me passar para|chama|chame)\s+(?:um |uma |o |a )?(?:vendedor[ae]?|atendente|humano|alguem)\b|^(?:vendedor[ae]?|atendente)$/.test(words)) return { transfer: true };
   if (/^(?:qual (?:o )?)?prazo$|\b(?:prazo (?:para |de |da |pra )?(?:a |o )?(?:entrega|entregar|envio|chegar)|tempo (?:para |de )?(?:a |o )?(?:entrega|entregar|envio|chegar)|quanto tempo (?:.* )?(?:entrega|entregar|chega|demora)|(?:quando|em quantos dias) (?:.* )?(?:entrega|entregam|entregar|chega|chegar)|demora (?:para |pra )?(?:entregar|chegar))\b/.test(words)) {
@@ -239,4 +243,4 @@ function aiCatalogContext(catalog, question, previousMessages) {
   return JSON.stringify({ store: catalog.store, products });
 }
 
-module.exports = { MAX_TEXT, SELLER_INVITE, CatalogError, parseText, storeDetails, respond, aiCatalogContext };
+module.exports = { MAX_TEXT, SELLER_INVITE, ASSISTANT_INTRO, CatalogError, parseText, storeDetails, respond, aiCatalogContext };

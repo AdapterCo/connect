@@ -150,6 +150,15 @@ test('short pagination, continuations and category requests stay in the catalog'
   assert.equal(reply('Qual o prazo do financiamento?'), service.SELLER_INVITE);
 });
 
+test('standalone greetings introduce the virtual assistant without replacing direct questions', () => {
+  const catalog = { is_active: true, store, products: service.parseText(txt) };
+  for (const greeting of ['Oi!', 'Olá, boa tarde!', 'Bom dia, tudo bem?']) {
+    assert.equal(service.respond(catalog, greeting).text, service.ASSISTANT_INTRO);
+  }
+  assert.match(service.respond(catalog, 'Olá, quanto custa a Vitte 500W?').text, /3\.499,99/);
+  assert.equal(service.respond(catalog, 'Olá, qual o prazo de entrega?').text, 'Pronta entrega');
+});
+
 test('credit cooldown isolates providers and companies and resets when settings change or it expires', () => {
   const cooldown = require('../src/services/aiCreditCooldown');
   const settings = { ai_provider: 'openai', updated_at: new Date(0) };
@@ -200,29 +209,30 @@ test('an incoming WhatsApp text gets the saved answer with AI disabled and no fl
   };
   try {
     await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Qual o preço da Vitte 500W?', null, 'store', 'one');
-    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched.length, 2);
     assert.equal(dispatched[0][0], jid);
-    assert.match(dispatched[0][1], /3\.499,99/);
+    assert.equal(dispatched[0][1], service.ASSISTANT_INTRO);
+    assert.match(dispatched[1][1], /3\.499,99/);
     db.settings[0].ai_enabled = true;
     for (const followUp of ['no cartão?', 'informações', 'Especificações']) {
       await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', followUp, null, 'store', 'one');
     }
-    assert.equal(dispatched.length, 4);
-    assert.match(dispatched[1][1], /10x de R\$ 399,00/);
-    for (const [, message] of dispatched.slice(2)) assert.match(message, /Especificações:[\s\S]+Motor 500W/);
+    assert.equal(dispatched.length, 5);
+    assert.match(dispatched[2][1], /10x de R\$ 399,00/);
+    for (const [, message] of dispatched.slice(3)) assert.match(message, /Especificações:[\s\S]+Motor 500W/);
     assert.equal(ai.mock.callCount(), 0);
     assert.equal(flow.mock.callCount(), 0);
     await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Você pode me ajudar a escolher?', null, 'store', 'one');
     await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Funciona bem na subida?', null, 'store', 'one');
     assert.equal(ai.mock.callCount(), 1);
     assert.match(ai.mock.calls[0].arguments[3].attendanceCatalogContext, /Vitte 500W/);
-    assert.equal(dispatched.length, 5);
-    assert.match(dispatched[4][1], /Posso ajudar com modelos/);
+    assert.equal(dispatched.length, 6);
+    assert.match(dispatched[5][1], /Posso ajudar com modelos/);
     assert.equal(db.chat[0].ai_active, true);
     assert.equal(handoff.mock.callCount(), 0);
     await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Vitte 500W', null, 'store', 'one');
-    assert.equal(dispatched.length, 6);
-    assert.match(dispatched[5][1], /3\.499,99/);
+    assert.equal(dispatched.length, 7);
+    assert.match(dispatched[6][1], /3\.499,99/);
   } finally {
     delete connections.store;
   }
