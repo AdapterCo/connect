@@ -211,7 +211,7 @@ test('an incoming WhatsApp text gets the saved answer with AI disabled and no fl
   const ai = t.mock.method(require('../src/services/aiService'), 'runAiAttendant', async () => {
     throw Object.assign(new Error('insufficient_quota'), { status: 429 });
   });
-  const handoff = t.mock.method(require('../src/services/salesRotationService'), 'handoffToHuman', async () => null);
+  const handoff = t.mock.method(require('../src/services/salesRotationService'), 'handoffToHuman', async () => ({ ...db.chat[0], assigned_to: 's1' }));
   const flow = t.mock.method(require('../src/services/flowService'), 'handleIncoming', async () => false);
   const dispatched = [];
   const connections = whatsapp.getActiveConnections();
@@ -244,14 +244,66 @@ test('an incoming WhatsApp text gets the saved answer with AI disabled and no fl
     await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Funciona bem na subida?', null, 'store', 'one');
     assert.equal(ai.mock.callCount(), 1);
     assert.match(ai.mock.calls[0].arguments[3].attendanceCatalogContext, /Vitte 500W/);
-    assert.equal(dispatched.length, 6);
-    assert.match(dispatched[5][1], /Posso ajudar com modelos/);
-    assert.equal(db.chat[0].ai_active, true);
-    assert.equal(handoff.mock.callCount(), 0);
-    await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Vitte 500W', null, 'store', 'one');
+    // Sem IA e o catalogo sem entender de novo: chama um vendedor, nunca fica calado.
     assert.equal(dispatched.length, 7);
-    assert.match(dispatched[6][1], /3\.499,99/);
+    assert.match(dispatched[5][1], /Posso ajudar com modelos/);
+    assert.match(dispatched[6][1], /Vou chamar um vendedor/);
+    assert.equal(db.chat[0].ai_active, true);
+    assert.equal(handoff.mock.callCount(), 1);
+    await whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', 'Vitte 500W', null, 'store', 'one');
+    assert.equal(dispatched.length, 8);
+    assert.match(dispatched[7][1], /3\.499,99/);
   } finally {
     delete connections.store;
   }
+});
+
+async function catalogChat(t, { aiEnabled, aiReply }) {
+  reset();
+  const jid = '5511999999999@s.whatsapp.net';
+  db.company.push({ id: 'catalog-ai', is_active: true });
+  db.settings.push({ company_id: 'catalog-ai', ai_enabled: aiEnabled, ai_provider: 'gemini' });
+  db.instance.push({ id: 'store', company_id: 'catalog-ai' });
+  db.chat.push({ id: 'chat', remote_jid: jid, client_name: 'Cliente', client_phone: '5511999999999', company_id: 'catalog-ai', instance_id: 'store', status: 'iniciada', ai_active: true, messages: [] });
+  db.message.push({ id: 'intro', chat_id: 'chat', sender: 'attendant', is_ai: true, is_note: false, text: service.ASSISTANT_INTRO, timestamp: new Date(0) });
+  db.attendanceCatalog.push({ company_id: 'catalog-ai', is_active: true, products: service.parseText(txt), store });
+  const whatsapp = require('../src/services/whatsappService');
+  const { prisma } = require('./helpers/memory-prisma');
+  const findFirst = prisma.chat.findFirst;
+  t.mock.method(prisma.chat, 'findFirst', async args => {
+    const chat = await findFirst(args);
+    return chat && args.include?.messages ? { ...chat, messages: db.message.filter(message => message.chat_id === chat.id) } : chat;
+  });
+  const ai = t.mock.method(require('../src/services/aiService'), 'runAiAttendant', async () => ({ message: aiReply, qualification: {}, handoff_requested: false }));
+  const handoff = t.mock.method(require('../src/services/salesRotationService'), 'handoffToHuman', async () => ({ ...db.chat[0], assigned_to: 's1' }));
+  t.mock.method(require('../src/services/flowService'), 'handleIncoming', async () => false);
+  const dispatched = [];
+  const connections = whatsapp.getActiveConnections();
+  connections.store = { connectionStatus: 'open', sock: { user: { id: '5511000000000@s.whatsapp.net' }, async sendMessage(to, content, options) { if (content.text) dispatched.push(content.text); return { key: { id: options.messageId } }; } } };
+  t.after(() => { delete connections.store; });
+  const ask = text => whatsapp.handleIncomingWhatsAppMessage(jid, 'Cliente', text, null, 'store', 'catalog-ai');
+  return { ai, handoff, dispatched, ask };
+}
+
+test('what the catalog cannot answer goes to the AI with the catalog data', async t => {
+  const { ai, handoff, dispatched, ask } = await catalogChat(t, { aiEnabled: true, aiReply: 'O frete para sua região sai por R$ 50.' });
+  await ask('Qual o valor do frete?');
+  assert.equal(ai.mock.callCount(), 1);
+  assert.ok(ai.mock.calls[0].arguments[3].attendanceCatalogContext);
+  assert.deepEqual(dispatched, ['O frete para sua região sai por R$ 50.']);
+  assert.ok(!dispatched.some(text => text.includes(service.SELLER_INVITE)));
+  assert.equal(handoff.mock.callCount(), 0);
+  // O que o catalogo sabe continua saindo dele, sem gastar IA.
+  await ask('quanto custa a Vitte 500W?');
+  assert.equal(ai.mock.callCount(), 1);
+  assert.match(dispatched[1], /3\.499,99/);
+});
+
+test('without AI a question only a seller can confirm goes straight to the seller rotation', async t => {
+  const { ai, handoff, dispatched, ask } = await catalogChat(t, { aiEnabled: false });
+  await ask('Qual o valor do frete?');
+  assert.equal(ai.mock.callCount(), 0);
+  assert.equal(handoff.mock.callCount(), 1);
+  assert.equal(dispatched.length, 1);
+  assert.match(dispatched[0], /encaminhado a um vendedor/);
 });

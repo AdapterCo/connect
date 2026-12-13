@@ -1,15 +1,14 @@
-// Religa a IA nas conversas do numero da loja que foram desligadas por resposta
-// manual (celular/WhatsApp Web) desde uma data. Por padrao so LISTA; use --apply
+// Religa a IA nas conversas do numero da loja que ficaram com ela desligada desde
+// uma data: por resposta manual (celular/WhatsApp Web) ou por falha da IA, que
+// antes desligava a IA para sempre na conversa. Por padrao so LISTA; use --apply
 // para alterar.
 //
 //   node scripts/reactivate-ai-after-outage.js --since 2026-11-21
 //   node scripts/reactivate-ai-after-outage.js --since 2026-11-21 --apply
 //
-// Fica de fora: chip de vendedor, bloqueadas, arquivadas, conversas que a IA
-// passou para vendedor por falha e as que aparecem no log do painel como
+// Fica de fora: chip de vendedor, bloqueadas, arquivadas e as que aparecem no
+// log do painel como
 // "IA ... desativada por <pessoa>" (o log guarda so os ultimos 100 registros).
-const AI_FAILURE_TEXT = 'Desculpe, tivemos um erro no nosso sistema.';
-
 function parseArgs(argv) {
   const sinceArg = argv[argv.indexOf('--since') + 1];
   if (!argv.includes('--since') || !/^\d{4}-\d{2}-\d{2}$/.test(sinceArg || '')) throw new Error('Informe --since AAAA-MM-DD');
@@ -21,10 +20,8 @@ function candidateWhere(since) {
   return {
     ai_active: false, is_blocked: false, is_archived: false,
     instance: { user_id: null },
-    messages: {
-      some: { sender: 'attendant', is_ai: false, is_note: false, timestamp: { gte: since } },
-      none: { is_ai: true, text: { startsWith: AI_FAILURE_TEXT } }
-    }
+    // Teve conversa desde a data (cliente, equipe ou aviso de falha da IA).
+    messages: { some: { sender: { in: ['client', 'attendant'] }, is_note: false, timestamp: { gte: since } } }
   };
 }
 
@@ -48,7 +45,7 @@ async function main() {
     ]);
     const skip = manuallyDisabledNames(logs);
     const targets = chats.filter(chat => !skip.has(`${chat.company_id}|${chat.client_name}`));
-    console.log(`Desde ${since.toISOString()}: ${chats.length} conversa(s) da loja com IA desligada apos resposta manual; ${chats.length - targets.length} pulada(s) por desligamento manual no painel.`);
+    console.log(`Desde ${since.toISOString()}: ${chats.length} conversa(s) da loja com IA desligada; ${chats.length - targets.length} pulada(s) por desligamento manual no painel.`);
     for (const chat of targets.slice(0, 30)) console.log(`  - ${chat.client_name} [${chat.status}]`);
     if (targets.length > 30) console.log(`  ... e mais ${targets.length - 30}`);
     if (!apply) { console.log(`\nNada foi alterado. Para religar a IA nessas ${targets.length} conversa(s), rode de novo com --apply.`); return; }

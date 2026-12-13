@@ -149,7 +149,18 @@ function renderPage(products, page, category) {
   return { text: lines.join('\n') };
 }
 
+// Respostas em que o catalogo nao sabe de fato a resposta. Com a IA disponivel,
+// a pergunta vai para ela (com os dados do catalogo); sem IA, um "so um vendedor
+// confirma" vira encaminhamento real ao rodizio, nunca um pedido de frase pronta.
+const UNCERTAIN = new Set(['Qual modelo você quer consultar?', 'Qual modelo você quer comprar? Posso conferir os dados e ajudar com o próximo passo.']);
+const isUncertain = text => typeof text === 'string' && (text.includes(SELLER_INVITE) || UNCERTAIN.has(text) || text.startsWith('Não encontrei modelos'));
+
 function respond(catalog, input, previousMessages = [], previousCatalogReplies = []) {
+  const reply = answer(catalog, input, previousMessages, previousCatalogReplies);
+  return reply?.text && isUncertain(reply.text) ? { ...reply, uncertain: true } : reply;
+}
+
+function answer(catalog, input, previousMessages, previousCatalogReplies) {
   if (!catalog?.is_active || typeof input !== 'string') return null;
   const words = normalize(input).replace(/\b(\d{1,2}) vezes\b/g, '$1x');
   if (!words) return null;

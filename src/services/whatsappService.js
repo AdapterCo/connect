@@ -1363,12 +1363,26 @@ async function sendBotMessage(chat, instanceId, text) {
 }
 
 const CATALOG_FALLBACK = 'Posso ajudar com modelos, preços e detalhes dos produtos. Digite “catálogo” para ver as opções ou “quero falar com um vendedor”.';
+const CATALOG_HANDOFF = {
+  seller: 'Vou chamar um vendedor para te ajudar com isso. Aguarde só um momento, por favor.',
+  queue: 'Vou chamar um vendedor para te ajudar com isso. Você está na fila e logo alguém te atende.',
+};
 
 async function sendCatalogFallback(chat, instanceId, companyId) {
   const current = await Chat.findById(chat.id, companyId);
   if (!current?.ai_active || current.is_blocked || current.is_archived || current.status === 'finalizada') return current;
   const lastReply = (current.messages || []).findLast(message => message.sender === 'attendant' && !message.is_note);
-  if (lastReply?.text === CATALOG_FALLBACK) return current;
+  // Vendedor ja chamado nesta conversa: o rodizio avisa a equipe, sem repetir aviso.
+  if (Object.values(CATALOG_HANDOFF).includes(lastReply?.text)) return current;
+  // O catalogo nao entendeu de novo e nao ha IA: chama um vendedor em vez de ficar calado.
+  if (lastReply?.text === CATALOG_FALLBACK) {
+    const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
+    if (!handedOff) return current;
+    await sendBotMessage(current, instanceId, handedOff.assigned_to ? CATALOG_HANDOFF.seller : CATALOG_HANDOFF.queue);
+    const updated = await Chat.findById(chat.id, companyId);
+    emitToCompany(companyId, 'chat_updated', updated);
+    return updated;
+  }
   await sendBotMessage(current, instanceId, CATALOG_FALLBACK);
   const updated = await Chat.findById(chat.id, companyId);
   emitToCompany(companyId, 'chat_updated', updated);
@@ -1630,6 +1644,9 @@ async function handleIncomingWhatsAppMessage(
     if (!chatAfterClientMsg || chatAfterClientMsg.is_blocked || chatAfterClientMsg.is_archived || chatAfterClientMsg.status === 'finalizada') return chatAfterClientMsg;
 
     if (!require('./accessService').companyActive(await prisma.company.findUnique({ where: { id: companyId } }))) return chat;
+    const settings = audioSettings ?? await prisma.settings.findUnique({ where: { company_id: companyId } });
+    const providerPaused = settings ? aiCreditCooldown.isBlocked(companyId, settings) : false;
+    const aiAvailable = !!settings?.ai_enabled && !providerPaused && !inst?.user_id && chatAfterClientMsg.ai_active !== false;
     const catalog = !inst?.user_id && chatAfterClientMsg.ai_active
       ? await prisma.attendanceCatalog.findFirst({ where: { company_id: companyId, is_active: true }, select: { is_active: true, products: true, store: true } })
       : null;
@@ -1639,7 +1656,10 @@ async function handleIncomingWhatsAppMessage(
     if (catalog && catalogInput?.trim()) {
       const catalogReplies = recent.filter(item => item.sender === 'attendant' && item.is_ai && !item.is_note)
         .slice(-10).reverse().map(item => item.text);
-      const reply = attendanceCatalog.respond(catalog, catalogInput, previous, catalogReplies);
+      let reply = attendanceCatalog.respond(catalog, catalogInput, previous, catalogReplies);
+      // Catalogo e IA trabalham juntos: o que o catalogo nao sabe vai para a IA.
+      // Sem IA, "so o vendedor confirma" vira encaminhamento real ao rodizio.
+      if (reply?.uncertain) reply = aiAvailable ? null : reply.text === attendanceCatalog.SELLER_INVITE ? { transfer: true } : reply;
       if (reply?.text !== attendanceCatalog.ASSISTANT_INTRO && !catalogReplies.length &&
           !await prisma.message.findFirst({ where: { chat_id: chat.id, sender: 'attendant', is_ai: true, is_note: false }, select: { id: true } })) {
         // Uma mensagem separada preserva respostas exatas e a lista numerada de modelos.
@@ -1666,14 +1686,12 @@ async function handleIncomingWhatsAppMessage(
         return updated;
       }
     }
-    const settings = audioSettings ?? await prisma.settings.findUnique({ where: { company_id: companyId } });
     if (audioFailure && settings?.ai_enabled && chatAfterClientMsg.ai_active && !inst?.user_id) {
       await recordAiCreditFailure(companyId, settings, audioFailure, 'gemini');
       if (catalog) return sendCatalogFallback(chat, instanceId, companyId);
       return (await aiFailureHandoff(chat, instanceId, companyId)) || chat;
     }
 
-    const providerPaused = settings ? aiCreditCooldown.isBlocked(companyId, settings) : false;
     if (catalog && (!settings?.ai_enabled || providerPaused)) {
       return sendCatalogFallback(chat, instanceId, companyId);
     }
@@ -1759,9 +1777,9 @@ async function handleIncomingWhatsAppMessage(
         if (!beforeSend?.ai_active || beforeSend.is_blocked || beforeSend.is_archived || beforeSend.status === 'finalizada' || !require('./accessService').companyActive(activeCompany)) return beforeSend;
         await require('./leadQualificationService').saveQualification(freshChat, aiResponse.qualification);
         const handoffRequested = aiResponse.handoff_requested === true;
-        if (handoffRequested && catalog) {
-          aiMsg.text = attendanceCatalog.SELLER_INVITE;
-        } else if (handoffRequested) {
+        // Cliente pediu vendedor: a IA encaminha de verdade (antes, com catalogo,
+        // so pedia para o cliente digitar uma frase e ninguem era chamado).
+        if (handoffRequested) {
           const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
           if (!handedOff) {
             const current = await prisma.chat.findFirst({ where: { id: chat.id, company_id: companyId } });
@@ -1897,18 +1915,23 @@ async function handleIncomingWhatsAppMessage(
 
 // Medida de seguranca: se a IA falhar (sem creditos, chave invalida, provedor fora
 // do ar), o cliente nao fica sem resposta. A conversa entra no rodizio de vendedores
-// e a IA e desligada nela, para o aviso nao se repetir a cada nova mensagem.
+// e a IA continua ligada nela: quando o provedor voltar, ela retoma junto com o
+// vendedor. O aviso de erro sai uma vez so, nao a cada nova mensagem.
 const AI_FAILURE_MESSAGE = 'Desculpe, tivemos um erro no nosso sistema. Já estou encaminhando seu atendimento para um de nossos vendedores. Por favor, aguarde um pouco que logo você será atendido.';
 
 async function aiFailureHandoff(chat, instanceId, companyId) {
   try {
-    const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId, undefined, { disableAi: true });
+    const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
     if (!handedOff) return;
-    try {
-      await sendMessage(instanceId, Chat.getRemoteJid(handedOff), { text: AI_FAILURE_MESSAGE });
-      await Chat.addMessage(chat.id, { sender: 'attendant', text: AI_FAILURE_MESSAGE, timestamp: new Date(), is_ai: true });
-    } catch (error) {
-      console.warn('[AI fallback] Aviso ao cliente nao enviado:', error.message);
+    const current = await Chat.findById(chat.id, companyId);
+    const lastBot = (current?.messages || []).findLast(message => message.sender === 'attendant' && message.is_ai && !message.is_note);
+    if (lastBot?.text !== AI_FAILURE_MESSAGE) {
+      try {
+        await sendMessage(instanceId, Chat.getRemoteJid(handedOff), { text: AI_FAILURE_MESSAGE });
+        await Chat.addMessage(chat.id, { sender: 'attendant', text: AI_FAILURE_MESSAGE, timestamp: new Date(), is_ai: true });
+      } catch (error) {
+        console.warn('[AI fallback] Aviso ao cliente nao enviado:', error.message);
+      }
     }
     emitToCompany(companyId, 'chat_updated', await Chat.findById(chat.id, companyId));
     await Log.add(`IA indisponivel: conversa ${chat.id} encaminhada ao rodizio de vendedores.`, companyId).catch(() => {});
