@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { db, reset, install } = require('./helpers/memory-prisma');
 install();
+// Fora do horario da loja: estes testes cobrem o fluxo normal, sem o rodizio na chegada.
+require('../src/services/leadRankingService').duringStoreHours = () => false;
 
 const rotation = require('../src/services/salesRotationService');
 const whatsapp = require('../src/services/whatsappService');

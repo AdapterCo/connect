@@ -1419,6 +1419,20 @@ async function runFlow(chat, message, isNewChat, instanceId, companyId) {
   return handled;
 }
 
+// No horario da loja (seg a sab, 9h-18h Brasilia) o cliente que chega no numero
+// da loja vai direto ao rodizio; a IA continua ativa tirando duvidas enquanto o
+// vendedor assume. Fora do horario segue o fluxo normal (catalogo, fluxo e IA).
+async function routeArrivalDuringStoreHours(chat, inst, companyId, now = new Date()) {
+  if (inst?.user_id || chat.status !== 'iniciada' || chat.ai_active === false) return null;
+  if (!require('./leadRankingService').duringStoreHours(now)) return null;
+  try {
+    return await require('./salesRotationService').handoffToHuman(chat.id, companyId, now);
+  } catch (error) {
+    console.error('[Rodizio] Encaminhamento na chegada falhou:', error.code || error.name);
+    return null;
+  }
+}
+
 async function handleIncomingWhatsAppMessage(
   rawSenderJid,
   clientName,
@@ -1644,7 +1658,8 @@ async function handleIncomingWhatsAppMessage(
     if (!chatAfterClientMsg || chatAfterClientMsg.is_blocked || chatAfterClientMsg.is_archived || chatAfterClientMsg.status === 'finalizada') return chatAfterClientMsg;
 
     if (!require('./accessService').companyActive(await prisma.company.findUnique({ where: { id: companyId } }))) return chat;
-    const settings = audioSettings ?? await prisma.settings.findUnique({ where: { company_id: companyId } });
+    await routeArrivalDuringStoreHours(chatAfterClientMsg, inst, companyId);
+    const settings = audioSettings ??await prisma.settings.findUnique({ where: { company_id: companyId } });
     const providerPaused = settings ? aiCreditCooldown.isBlocked(companyId, settings) : false;
     const aiAvailable = !!settings?.ai_enabled && !providerPaused && !inst?.user_id && chatAfterClientMsg.ai_active !== false;
     const catalog = !inst?.user_id && chatAfterClientMsg.ai_active
