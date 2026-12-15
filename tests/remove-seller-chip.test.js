@@ -37,6 +37,7 @@ test('removing a seller who owns a WhatsApp chip never turns that chip into a st
   assert.equal(seller.role, 'removed');
   assert.equal(db.instance[0].user_id, 's1', 'o chip continua do vendedor removido, nao vira numero da loja');
   assert.deepEqual(stopped, [['chip', true]], 'o chip e desligado e a sessao apagada');
+  assert.equal(db.instance[0].status, 'archived', 'o chip e arquivado e libera a vaga do plano');
 });
 
 test('a seller without a chip and without history is deleted for real', async t => {
@@ -45,4 +46,38 @@ test('a seller without a chip and without history is deleted for real', async t 
   assert.equal(status, 200);
   assert.equal(db.user.find(user => user.id === 's1'), undefined);
   assert.deepEqual(stopped, []);
+});
+
+const Instance = require('../src/models/Instance');
+
+test('deleting a connection with conversations archives it: chats are kept and the plan slot is freed', async () => {
+  seed();
+  db.company[0].max_instances = 1;
+  db.instance.push({ id: 'chip', company_id: 'c1', user_id: null, status: 'connected', name: 'Loja' });
+  db.chat.push({ id: 'chat1', company_id: 'c1', instance_id: 'chip', client_name: 'Cliente', client_phone: '5511999999999', status: 'iniciada', tags: [] });
+  assert.equal(await Instance.remove('chip', 'c1'), 'archived');
+  assert.equal(db.chat.length, 1, 'a conversa continua guardada');
+  assert.equal(db.instance[0].status, 'archived');
+  // A vaga foi liberada: da para criar outra conexao mesmo com limite 1.
+  await Instance.create({ id: 'novo', name: 'Novo' }, 'c1');
+  assert.equal(db.instance.length, 2);
+  // Reativar a arquivada respeita o limite do plano.
+  await assert.rejects(Instance.reactivate('chip', 'c1'), /Limite de conexões/);
+  db.company[0].max_instances = 2;
+  await Instance.reactivate('chip', 'c1');
+  assert.equal(db.instance[0].status, 'disconnected');
+});
+
+test('a late WhatsApp status event never unarchives a connection', async () => {
+  seed();
+  db.instance.push({ id: 'chip', company_id: 'c1', user_id: null, status: 'archived' });
+  await Instance.updateStatus('chip', 'connected', '5511', 'c1');
+  assert.equal(db.instance[0].status, 'archived');
+});
+
+test('a connection without conversations is deleted for real', async () => {
+  seed();
+  db.instance.push({ id: 'chip', company_id: 'c1', user_id: null, status: 'disconnected' });
+  assert.equal(await Instance.remove('chip', 'c1'), 'deleted');
+  assert.equal(db.instance.length, 0);
 });

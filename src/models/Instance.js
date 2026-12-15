@@ -17,11 +17,21 @@ async function validateUser(userId, companyId) {
     throw Object.assign(new Error('Atendente nao pertence a empresa.'), { status: 400 });
   }
 }
+// Conexao arquivada: desligada, com todas as conversas guardadas, e fora do limite
+// de conexoes do plano. Pode ser reativada depois (ex.: chip passado a outro vendedor).
+const ARCHIVED = 'archived';
+const ACTIVE = { status: { not: ARCHIVED } };
+const LIMIT_ERROR = 'Limite de conexões WhatsApp atingido. Arquive ou exclua uma conexão, ou faça upgrade do plano.';
+
+async function assertRoom(tx, companyId) {
+  const company = await tx.company.findUnique({ where: { id: companyId } });
+  if (!company || await tx.instance.count({ where: { company_id: companyId, ...ACTIVE } }) >= company.max_instances) throw Object.assign(new Error(LIMIT_ERROR), { status: 403 });
+}
+
 async function create(instance, companyId) {
   await validateUser(instance.user_id, companyId);
   return require('../services/salesRotationService').withCompanyLock(companyId, async tx => {
-  const company = await tx.company.findUnique({ where: { id: companyId } });
-  if (!company || await tx.instance.count({ where: { company_id: companyId } }) >= company.max_instances) throw Object.assign(new Error('Limite de instancias atingido.'), { status: 403 });
+  await assertRoom(tx, companyId);
   return tx.instance.create({
     data: {
       id: instance.id,
@@ -35,9 +45,28 @@ async function create(instance, companyId) {
   });
 }
 
+// Conversas nunca sao apagadas por aqui: conexao com conversas e arquivada.
 async function remove(id, companyId) {
+  if (await prisma.chat.findFirst({ where: { instance_id: id, company_id: companyId }, select: { id: true } })) {
+    return (await archive(id, companyId)) ? 'archived' : null;
+  }
   const result = await prisma.instance.deleteMany({ where: { id, company_id: companyId } });
+  return result.count > 0 ? 'deleted' : null;
+}
+
+async function archive(id, companyId) {
+  const result = await prisma.instance.updateMany({ where: { id, company_id: companyId }, data: { status: ARCHIVED, phone: null } });
   return result.count > 0;
+}
+
+// Volta a ocupar uma vaga do plano; recusa se o limite estiver cheio.
+async function reactivate(id, companyId) {
+  return require('../services/salesRotationService').withCompanyLock(companyId, async tx => {
+    const existing = await tx.instance.findFirst({ where: { id, company_id: companyId } });
+    if (!existing || existing.status !== ARCHIVED) return existing;
+    await assertRoom(tx, companyId);
+    return tx.instance.update({ where: { id }, data: { status: 'disconnected' } });
+  });
 }
 
 async function updateStatus(id, status, phone, companyId) {
@@ -45,6 +74,8 @@ async function updateStatus(id, status, phone, companyId) {
     where: { id, company_id: companyId }
   });
   if (!existing) return null;
+  // Evento atrasado do WhatsApp nao desarquiva a conexao.
+  if (existing.status === ARCHIVED) return existing;
 
   const data = {
     status,
@@ -83,10 +114,14 @@ async function getUserInstanceIds(user, companyId) {
 }
 
 module.exports = {
+  ARCHIVED,
+  ACTIVE,
   findAll,
   findById,
   create,
   remove,
+  archive,
+  reactivate,
   updateStatus,
   updateUser,
   getUserInstanceIds

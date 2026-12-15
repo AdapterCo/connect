@@ -116,11 +116,12 @@ async function deleteUser(req, res) {
     for (const chip of chips) {
       // Desliga e apaga a sessao: o chip nao volta sozinho no proximo boot.
       await whatsapp.stopWhatsAppInstance(chip.id, true).catch(error => console.error('[Remove user] chip stop failed:', error.code || error.name));
-      await require('../models/Instance').updateStatus(chip.id, 'disconnected', null, companyId).catch(() => {});
+      // Arquiva: conversas mantidas e a vaga de conexao do plano e liberada.
+      await require('../models/Instance').archive(chip.id, companyId).catch(() => {});
     }
 
     await Log.add(`Atendente ${userName} ${archived ? 'removido da equipe (histórico de vendas preservado)' : 'excluído'} pelo administrador/supervisor ${req.user.name}.` +
-      (chips.length ? ' WhatsApp do vendedor desconectado; vincule a outro vendedor ou exclua a conexão.' : ''), companyId);
+      (chips.length ? ' WhatsApp do vendedor arquivado com as conversas mantidas; para reutilizar o chip, vincule a outro vendedor e clique em Reativar.' : ''), companyId);
     
     const allUsers = await User.findAll(req.user.company_id);
     const allChats = await Chat.findForList(req.user.company_id);

@@ -28,7 +28,7 @@ export interface Instance {
   id: string;
   name: string;
   phone: string | null;
-  status: 'connected' | 'disconnected' | 'qr' | 'connecting' | 'open';
+  status: 'connected' | 'disconnected' | 'qr' | 'connecting' | 'open' | 'archived';
   qr: string | null;
   user_id?: string | null;
 }

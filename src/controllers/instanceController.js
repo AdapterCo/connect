@@ -16,7 +16,7 @@ async function getInstances(req, res) {
         id: inst.id,
         name: inst.name,
         phone: conn.connectedPhone || inst.phone || null,
-        status: !conn.sock || conn.stopped
+        status: inst.status === Instance.ARCHIVED ? 'archived' : !conn.sock || conn.stopped
           ? (conn.connectionStatus === 'connecting' && !conn.stopped ? 'connecting' : 'disconnected')
           : conn.sock.ws?.isOpen === false
             ? 'disconnected'
@@ -61,6 +61,8 @@ async function connectInstance(req, res) {
     if (!inst) {
       return res.status(404).json({ error: 'Conexão não encontrada.' });
     }
+    // Conectar uma conexao arquivada reativa: volta a ocupar vaga do plano.
+    if (inst.status === Instance.ARCHIVED) await Instance.reactivate(inst.id, req.user.company_id);
 
     whatsappService.startWhatsAppInstance(inst.id, inst.company_id).catch(err => {
       console.error(err);
@@ -68,7 +70,7 @@ async function connectInstance(req, res) {
 
     res.json({ success: true, message: 'Iniciando pareamento...' });
   } catch (error) {
-    res.status(500).json({ error: 'Erro ao conectar.' });
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'Erro ao conectar.' });
   }
 }
 
@@ -96,9 +98,13 @@ async function deleteInstance(req, res) {
     }
 
     await whatsappService.stopWhatsAppInstance(inst.id, true);
-    await Instance.remove(req.params.id, req.user.company_id);
+    // Com conversas, a conexao e arquivada (historico mantido, vaga liberada).
+    const result = await Instance.remove(req.params.id, req.user.company_id);
+    await require('../models/Log').add(result === 'archived'
+      ? `Conexão "${inst.name}" arquivada por ${req.user.name}: conversas mantidas e vaga do plano liberada.`
+      : `Conexão "${inst.name}" excluída por ${req.user.name}.`, req.user.company_id).catch(() => {});
 
-    res.json({ success: true });
+    res.json({ success: true, archived: result === 'archived' });
   } catch (error) {
     res.status(500).json({ error: 'Erro ao excluir conexão.' });
   }

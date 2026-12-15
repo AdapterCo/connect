@@ -23,7 +23,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
 - Correção proposta: avisar admin/supervisor (push + e-mail) quando um número da loja ficar desconectado por
   mais de alguns minutos ou for deslogado.
 
-### 3. Excluir uma conexão apaga todas as conversas daquele número — aberto
+### 3. Excluir uma conexão apaga todas as conversas daquele número — corrigido (conexão com conversas é arquivada)
 - Onde: `prisma/schema.prisma` (Chat.instance `onDelete: Cascade`), `src/controllers/instanceController.js`.
 - A exclusão de conversas é bloqueada em todo o sistema, mas excluir a conexão apaga em cascata todas as conversas,
   mensagens e cards do número. O aviso na tela é só "Tem certeza que deseja excluir esta conexão?".

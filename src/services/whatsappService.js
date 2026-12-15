@@ -1239,7 +1239,7 @@ async function restoreInstances(companyId, { savedOnly = false } = {}) {
     ...(companyId ? { where: { company_id: companyId } } : {}),
     select: { id: true, company_id: true, status: true }
   });
-  const restorable = instances.filter(inst => (!savedOnly && inst.status === 'connected') || hasSavedSession(inst.id));
+  const restorable = instances.filter(inst => inst.status !== 'archived' && ((!savedOnly && inst.status === 'connected') || hasSavedSession(inst.id)));
   for (const inst of restorable) {
     startWhatsAppInstance(inst.id, inst.company_id).catch(error => console.error(`[WhatsApp boot:${inst.id}]`, error.code || error.name, error.message));
   }

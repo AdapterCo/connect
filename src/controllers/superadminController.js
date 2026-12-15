@@ -24,7 +24,7 @@ async function listCompanies(req, res) {
         _count: {
           select: {
             users: { where: { role: { not: require('../models/User').REMOVED_ROLE } } },
-            instances: true,
+            instances: { where: { status: { not: 'archived' } } },
             chats: true,
             products: true
           }

@@ -12,6 +12,7 @@ export default function WhatsApp() {
   const [qrInstanceId, setQrInstanceId] = useState<string | null>(null);
   const [showRecovery, setShowRecovery] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const qrInstance = instances.find(i => i.id === qrInstanceId);
   const showQr = qrInstanceId !== null && qrInstance?.status !== 'open';
   const isManager = currentUser?.role === 'admin' || currentUser?.role === 'supervisor';
@@ -34,6 +35,7 @@ export default function WhatsApp() {
   // Toda acao mostra o motivo quando o servidor recusa (limite do plano, permissao...).
   const run = async (work: () => Promise<void>, fallback: string) => {
     setError('');
+    setNotice('');
     try { await work(); } catch (err) { setError(apiErrorMessage(err, fallback)); }
   };
 
@@ -57,9 +59,10 @@ export default function WhatsApp() {
   }, 'Erro ao desconectar.');
 
   const handleDelete = (instanceId: string) => run(async () => {
-    if (!confirm('Tem certeza que deseja excluir esta conexão?')) return;
-    await api.delete(`/instances/${instanceId}`);
+    if (!confirm('Excluir esta conexão? Se ela tiver conversas, será ARQUIVADA: o WhatsApp é desligado, as conversas ficam guardadas e a vaga do plano é liberada.')) return;
+    const { data } = await api.delete(`/instances/${instanceId}`);
     setQrInstanceId(null);
+    setNotice(data?.archived ? 'Conexão arquivada: as conversas foram mantidas e a vaga do plano foi liberada.' : 'Conexão excluída.');
     fetchInstances();
   }, 'Erro ao excluir conexão.');
 
@@ -73,6 +76,7 @@ export default function WhatsApp() {
       <h2 className="text-2xl font-bold mb-2">Conexões WhatsApp</h2>
       <p className="text-gray-400 mb-6">Cadastre e gerencie múltiplos chips de WhatsApp integrados ao CRM.</p>
       {error && <p className="text-red-400 text-sm mb-4" role="alert">{error}</p>}
+      {notice && <p className="text-green-400 text-sm mb-4" role="status">{notice}</p>}
 
       {isManager && (
         <div className="mb-6">
@@ -121,9 +125,10 @@ export default function WhatsApp() {
               <span className={`px-2 py-1 rounded text-xs font-medium ${
                 instance.status === 'open' ? 'bg-green-500/20 text-green-400' :
                 instance.status === 'connecting' || instance.status === 'qr' ? 'bg-amber-500/20 text-amber-400' :
+                instance.status === 'archived' ? 'bg-gray-500/20 text-gray-400' :
                 'bg-red-500/20 text-red-400'
               }`}>
-                {instance.status === 'open' ? 'Conectado' : instance.status === 'connecting' ? 'Conectando' : instance.status === 'qr' ? 'Aguardando QR' : 'Desconectado'}
+                {instance.status === 'open' ? 'Conectado' : instance.status === 'connecting' ? 'Conectando' : instance.status === 'qr' ? 'Aguardando QR' : instance.status === 'archived' ? 'Arquivada' : 'Desconectado'}
               </span>
             </div>
 
@@ -159,7 +164,7 @@ export default function WhatsApp() {
                   onClick={() => handleConnect(instance.id)}
                   className="flex-1 px-3 py-2 bg-indigo-500 text-ink rounded text-sm font-medium hover:bg-indigo-400"
                 >
-                  Conectar
+                  {instance.status === 'archived' ? 'Reativar' : 'Conectar'}
                 </button>
               ) : (
                 <button
@@ -169,10 +174,10 @@ export default function WhatsApp() {
                   Desconectar
                 </button>
               )}
-              <button
+              {instance.status !== 'archived' && <button
                 onClick={() => handleDelete(instance.id)}
                 className="px-3 py-2 border border-gray-600 text-gray-400 rounded text-sm hover:bg-gray-700"
-              >Excluir</button>
+              >Excluir</button>}
             </div>
           </div>
         ))}

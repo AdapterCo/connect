@@ -71,8 +71,8 @@ async function checkInstanceLimit(req, res, next) {
       return res.status(403).json({ error: 'Empresa não encontrada.' });
     }
 
-    const instanceCount = await prisma.instance.count({
-      where: { company_id: companyId }
+    const instanceCount = await prisma.instance.count({ // arquivadas nao ocupam vaga
+      where: { company_id: companyId, status: { not: 'archived' } }
     });
 
     if (instanceCount >= company.max_instances) {
