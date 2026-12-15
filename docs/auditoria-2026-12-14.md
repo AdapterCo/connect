@@ -8,7 +8,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
 
 ## Crítico
 
-### 1. Excluir um vendedor pode transformar o chip dele em número da loja — aberto
+### 1. Excluir um vendedor pode transformar o chip dele em número da loja — corrigido
 - Onde: `src/controllers/userController.js` (deleteUser) + `prisma/schema.prisma` (Instance.user `onDelete: SetNull`).
 - Quando o vendedor não tem histórico, o cadastro é apagado de verdade e a conexão dele fica sem dono (`user_id = null`).
   Para o sistema, conexão sem dono é **número da loja**: a IA passa a responder os contatos daquele chip e os clientes
@@ -16,7 +16,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
 - Correção proposta: ao excluir ou arquivar, desconectar o chip do vendedor e deixá-lo bloqueado (ou exigir que o
   gestor reatribua/exclua o chip antes).
 
-### 2. Nenhum aviso quando um número de WhatsApp cai — aberto
+### 2. Nenhum aviso quando um número de WhatsApp cai — corrigido
 - Onde: `src/services/whatsappService.js` (tratamento de `connection.close`).
 - Quando a conexão cai ou é deslogada, só muda o status na tela. Ninguém é avisado (push, e-mail ou WhatsApp).
   Foi o que aconteceu no dia 21: o número ficou fora por dias sem ninguém saber.
@@ -30,7 +30,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
 - Correção proposta: impedir exclusão de conexão com conversas (apenas desconectar), ou arquivar em vez de apagar,
   e deixar o aviso explícito.
 
-### 4. Risco de o disco encher de novo — aberto
+### 4. Risco de o disco encher de novo — corrigido
 - Onde: `docker-compose.yml`, `server.js`, `src/services/retentionService.js`.
 - Os logs do container não têm rotação (sem `logging: max-size`), então crescem sem limite.
 - A limpeza de retenção está desligada por padrão (`RETENTION_ENABLED=false`) e, mesmo ligada, só roda depois de 24h
@@ -39,7 +39,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
 
 ## Alto
 
-### 5. Erro ao excluir funcionário não aparece na tela — aberto
+### 5. Erro ao excluir funcionário não aparece na tela — corrigido
 - Onde: `frontend/src/pages/Team.tsx` (handleDelete), `frontend/src/pages/WhatsApp.tsx` (excluir, desconectar, vincular).
 - Se o servidor recusa ou falha, a tela não mostra nada e o funcionário continua na lista. O servidor também não
   registra o motivo no log, então não dá para descobrir a causa depois.
@@ -48,7 +48,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
 ### 6. Contador da equipe somava funcionários removidos — corrigido (7a476bb)
 - O medidor "Usuários X/Y" e a lista da equipe no dashboard contavam os removidos com histórico.
 
-### 7. Vendedor removido com histórico continua com o chip ligado — aberto
+### 7. Vendedor removido com histórico continua com o chip ligado — corrigido
 - O cadastro é arquivado, mas a conexão dele continua conectada, ocupando vaga do limite de conexões, e as conversas
   do chip ficam sem um dono visível.
 - Correção: a mesma do item 1.
@@ -59,7 +59,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
   minutos e somem registros importantes (quem desligou a IA, quem excluiu um funcionário, quedas de conexão).
 - Correção proposta: parar de registrar cada resposta da IA no log do painel e aumentar o limite.
 
-### 9. Rodízio funciona 24h — decidir
+### 9. Rodízio funciona 24h — corrigido (fila até as 9h)
 - Os vendedores ficam "online" até saírem manualmente. Um lead encaminhado de madrugada (por pedido do cliente à IA)
   gira entre os vendedores a cada 60 segundos com notificação, a noite toda. O ranking negativo já ignora esse
   horário, mas as notificações não.
@@ -67,7 +67,7 @@ Status: **corrigido** = já no master · **aberto** = falta corrigir · **decidi
 
 ## Médio
 
-### 10. API aceita usuário removido em transferência de conversa e vínculo de chip — aberto
+### 10. API aceita usuário removido em transferência de conversa e vínculo de chip — corrigido
 - `chatController.assignChat` e `Instance.validateUser` não filtram `role: 'removed'`. A tela não oferece removidos,
   mas a API aceita.
 

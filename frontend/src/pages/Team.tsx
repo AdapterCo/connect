@@ -32,7 +32,12 @@ export default function Team() {
 
   const handleDelete = async (userId: string) => {
     if (!confirm('Tem certeza que deseja excluir este atendente?')) return;
-    await api.delete(`/users/${userId}`);
+    setError('');
+    try {
+      await api.delete(`/users/${userId}`);
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Erro ao excluir atendente.'));
+    }
     fetchUsers();
   };
 

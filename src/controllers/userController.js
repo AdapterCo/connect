@@ -80,9 +80,13 @@ async function deleteUser(req, res) {
     // Libera as conversas na mesma transacao: nenhuma fica com um usuario removido.
     const releaseChats = tx => tx.chat.updateMany({ where: { assigned_to: userId, company_id: companyId }, data: { assigned_to: null } });
 
-    let archived = false;
+    // Conexao sem dono e tratada como numero da loja (IA e rodizio). Por isso quem
+    // tem chip e sempre arquivado: o chip continua dele, desligado, ate o gestor
+    // vincular a outro vendedor ou excluir a conexao.
+    const chips = await prisma.instance.findMany({ where: { user_id: userId, company_id: companyId }, select: { id: true } });
+    let archived = chips.length > 0;
     try {
-      await prisma.$transaction(async (tx) => {
+      if (!archived) await prisma.$transaction(async (tx) => {
         await releaseChats(tx);
         await tx.user.deleteMany({ where: { id: userId, company_id: companyId } });
       });
@@ -92,6 +96,8 @@ async function deleteUser(req, res) {
       // do login, e o usuario e o e-mail ficam livres para um novo cadastro.
       if (error.code !== 'P2003') throw error;
       archived = true;
+    }
+    if (archived) {
       await prisma.$transaction(async (tx) => {
         await releaseChats(tx);
         await tx.user.updateMany({ where: { id: userId, company_id: companyId }, data: {
@@ -106,8 +112,15 @@ async function deleteUser(req, res) {
       });
     }
     disconnectUser(userId);
+    const whatsapp = require('../services/whatsappService');
+    for (const chip of chips) {
+      // Desliga e apaga a sessao: o chip nao volta sozinho no proximo boot.
+      await whatsapp.stopWhatsAppInstance(chip.id, true).catch(error => console.error('[Remove user] chip stop failed:', error.code || error.name));
+      await require('../models/Instance').updateStatus(chip.id, 'disconnected', null, companyId).catch(() => {});
+    }
 
-    await Log.add(`Atendente ${userName} ${archived ? 'removido da equipe (histórico de vendas preservado)' : 'excluído'} pelo administrador/supervisor ${req.user.name}.`, companyId);
+    await Log.add(`Atendente ${userName} ${archived ? 'removido da equipe (histórico de vendas preservado)' : 'excluído'} pelo administrador/supervisor ${req.user.name}.` +
+      (chips.length ? ' WhatsApp do vendedor desconectado; vincule a outro vendedor ou exclua a conexão.' : ''), companyId);
     
     const allUsers = await User.findAll(req.user.company_id);
     const allChats = await Chat.findForList(req.user.company_id);
@@ -117,6 +130,7 @@ async function deleteUser(req, res) {
 
     res.json({ success: true });
   } catch (error) {
+    console.error('[Remove user]', error.code || error.name, error.message);
     res.status(500).json({ error: 'Erro ao excluir atendente.' });
   }
 }

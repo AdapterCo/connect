@@ -373,8 +373,10 @@ async function startInstance(instanceId, companyId, token) {
           if (policy === 'reset') {
             await stopWhatsAppInstance(instanceId, true);
             await Instance.updateStatus(instanceId, 'disconnected', null, companyId);
+            require('./connectionAlertService').lost(instanceId, companyId, 'logout');
             return;
           }
+          if (isCurrent()) require('./connectionAlertService').lost(instanceId, companyId);
 
 
           if (!activeConnections[instanceId]) {
@@ -493,6 +495,7 @@ async function startInstance(instanceId, companyId, token) {
          */
         else if (connection === 'open') {
           connectionState.reconnectAttempts = 0;
+          require('./connectionAlertService').restored(instanceId, companyId);
           /*
            * Socket antigo não pode assumir a conexão.
            */
@@ -1246,6 +1249,7 @@ async function restoreInstances(companyId, { savedOnly = false } = {}) {
 async function stopWhatsAppInstance(instanceId, clearSession = false) {
   sessionFolder(instanceId);
   lifecycle.renew(instanceId); // Invalidate pending starts and late socket events immediately.
+  require('./connectionAlertService').cancel(instanceId);
   const old = activeConnections[instanceId];
   if (old) {
     old.stopped = true;
@@ -1685,8 +1689,10 @@ async function handleIncomingWhatsAppMessage(
           if (reply.qualification) await require('./leadQualificationService').saveQualification(chatAfterClientMsg, reply.qualification);
           const handedOff = await require('./salesRotationService').handoffToHuman(chat.id, companyId);
           if (!handedOff) return chatAfterClientMsg;
+          const rotation = require('./salesRotationService');
           reply.text = handedOff.assigned_to
             ? 'Seu atendimento foi encaminhado a um vendedor. Aguarde só um momento.'
+            : !rotation.storeOpen(new Date()) ? rotation.CLOSED_QUEUE_NOTICE
             : 'Seu atendimento está na fila de vendedores. Assim que houver disponibilidade, alguém vai te atender.';
         }
         await sendBotMessage(chatAfterClientMsg, instanceId, reply.text);
@@ -1801,7 +1807,7 @@ async function handleIncomingWhatsAppMessage(
             const currentCompany = await prisma.company.findUnique({ where: { id: companyId } });
             if (!current?.ai_active || current.is_blocked || current.is_archived || !require('./accessService').companyActive(currentCompany)) return current;
             aiMsg.text = 'Posso continuar ajudando com suas duvidas por aqui. Para retomar o atendimento com o vendedor, aguarde a confirmacao da equipe.';
-          } else aiMsg.text = handedOff.assigned_to ? 'Seu atendimento ja esta encaminhado para um vendedor. Aguarde um momento, por favor. Enquanto isso, posso ajudar com outras duvidas.' : 'Seu atendimento esta na fila para falar com um vendedor. No momento nao ha vendedor online; assim que houver disponibilidade, seu atendimento sera encaminhado.';
+          } else aiMsg.text = handedOff.assigned_to ? 'Seu atendimento ja esta encaminhado para um vendedor. Aguarde um momento, por favor. Enquanto isso, posso ajudar com outras duvidas.' : !require('./salesRotationService').storeOpen(new Date()) ? require('./salesRotationService').CLOSED_QUEUE_NOTICE : 'Seu atendimento esta na fila para falar com um vendedor. No momento nao ha vendedor online; assim que houver disponibilidade, seu atendimento sera encaminhado.';
         }
         await sendMessage(instanceId, Chat.getRemoteJid(beforeSend), { text: aiMsg.text });
         answerSent = true;

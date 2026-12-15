@@ -62,8 +62,13 @@ function offeredLead(tx, companyId, exceptId = null) {
   } });
 }
 
+// Fora do horario da loja (seg a sab, 9h-18h) nenhum lead e oferecido: ele espera
+// na fila e o primeiro da fila e oferecido quando a loja abre.
+const storeOpen = now => require('./leadRankingService').duringStoreHours(now);
+const CLOSED_QUEUE_NOTICE = 'Nosso horário de atendimento é de segunda a sábado, das 9h às 18h. Seu atendimento já está na fila e um vendedor vai te chamar assim que a loja abrir. Enquanto isso, posso tirar suas dúvidas por aqui.';
+
 async function offerOrQueue(tx, chat, now) {
-  if (await offeredLead(tx, chat.company_id, chat.id)) {
+  if (!storeOpen(now) || await offeredLead(tx, chat.company_id, chat.id)) {
     return { assigned_to: null, claimed_at: null, sales_reply_due_at: null, queued_at: chat.queued_at || now };
   }
   return {
@@ -74,7 +79,7 @@ async function offerOrQueue(tx, chat, now) {
 
 // Oferece o lead mais antigo da fila quando nenhum outro aguarda aceite.
 async function releaseQueue(tx, companyId, now) {
-  if (await offeredLead(tx, companyId)) return null;
+  if (!storeOpen(now) || await offeredLead(tx, companyId)) return null;
   const next = await tx.chat.findFirst({
     where: { company_id: companyId, status: INTEREST, is_archived: false, is_blocked: false, queued_at: { not: null } },
     orderBy: { queued_at: 'asc' }
@@ -149,7 +154,7 @@ async function updateChat(id, data, companyId, actor, now = new Date(), options 
       // Atribuicao manual de um gestor fura a fila.
       Object.assign(updates, { sales_reply_due_at: new Date(now.getTime() + REPLY_WINDOW_MS), queued_at: null });
     } else if ((chat.is_archived && data.is_archived === false) || (chat.is_blocked && data.is_blocked === false)) {
-      Object.assign(updates, await offeredLead(tx, companyId, id)
+      Object.assign(updates, !storeOpen(now) || await offeredLead(tx, companyId, id)
         ? { sales_reply_due_at: null, queued_at: chat.queued_at || now }
         : { sales_reply_due_at: new Date(now.getTime() + REPLY_WINDOW_MS) });
     }
@@ -329,6 +334,13 @@ async function rotateExpiredChat(id, companyId, now = new Date()) {
         return tx.chat.findFirst({ where: { id, company_id: companyId }, include: messages });
       }
     }
+    // A loja fechou com o lead ainda sem aceite: volta para a fila e e oferecido de
+    // novo na abertura, sem girar nem notificar vendedores durante a noite.
+    if (!storeOpen(now)) {
+      return tx.chat.update({ where: { id }, data: {
+        assigned_to: null, claimed_at: null, sales_reply_due_at: null, queued_at: chat.queued_at || now
+      }, include: messages });
+    }
     // Ranking negativo: o prazo de aceite venceu na mao deste vendedor.
     if (chat.assigned_to) {
       await tx.auditLog.create({ data: {
@@ -423,3 +435,5 @@ async function handoffToHuman(id, companyId, now = new Date(), { disableAi = fal
   return result;
 }
 module.exports.handoffToHuman = handoffToHuman;
+module.exports.storeOpen = storeOpen;
+module.exports.CLOSED_QUEUE_NOTICE = CLOSED_QUEUE_NOTICE;

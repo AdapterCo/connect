@@ -313,7 +313,7 @@ async function assignChat(req, res) {
     }
 
     const assignedUser = userId ? await User.findById(userId, req.user.company_id) : null;
-    if (userId && !assignedUser) {
+    if (userId && (!assignedUser || assignedUser.role === User.REMOVED_ROLE)) {
       return res.status(400).json({ error: 'Atendente não encontrado.' });
     }
 

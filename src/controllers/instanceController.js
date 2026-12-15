@@ -51,7 +51,7 @@ async function createInstance(req, res) {
     const created = await Instance.create(newInst, req.user.company_id);
     res.json({ success: true, instance: created });
   } catch (error) {
-    res.status(error.status || 500).json({ error: 'Erro ao criar conexão.' });
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'Erro ao criar conexão.' });
   }
 }
 
@@ -117,7 +117,7 @@ async function assignInstance(req, res) {
     if (user_id) disconnectUser(user_id);
     res.json({ success: true, instance: updated });
   } catch (error) {
-    res.status(error.status || 500).json({ error: 'Erro ao vincular conexão ao atendente.' });
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'Erro ao vincular conexão ao atendente.' });
   }
 }
 

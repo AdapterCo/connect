@@ -13,7 +13,7 @@ async function findById(id, companyId) {
 }
 
 async function validateUser(userId, companyId) {
-  if (userId && !await prisma.user.findFirst({ where: { id: userId, company_id: companyId }, select: { id: true } })) {
+  if (userId && !await prisma.user.findFirst({ where: { id: userId, company_id: companyId, role: { not: 'removed' } }, select: { id: true } })) {
     throw Object.assign(new Error('Atendente nao pertence a empresa.'), { status: 400 });
   }
 }

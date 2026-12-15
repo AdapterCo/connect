@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../stores/appStore';
 import { useAuthStore } from '../stores/authStore';
-import api from '../services/api';
+import api, { apiErrorMessage } from '../services/api';
 import WhatsAppHistoryRecovery from '../components/WhatsAppHistoryRecovery';
 
 export default function WhatsApp() {
@@ -11,6 +11,7 @@ export default function WhatsApp() {
   const [selectedUserId, setSelectedUserId] = useState('');
   const [qrInstanceId, setQrInstanceId] = useState<string | null>(null);
   const [showRecovery, setShowRecovery] = useState(false);
+  const [error, setError] = useState('');
   const qrInstance = instances.find(i => i.id === qrInstanceId);
   const showQr = qrInstanceId !== null && qrInstance?.status !== 'open';
   const isManager = currentUser?.role === 'admin' || currentUser?.role === 'supervisor';
@@ -30,41 +31,48 @@ export default function WhatsApp() {
     };
   }, [fetchInstances, fetchUsers]);
 
-  const handleCreate = async () => {
+  // Toda acao mostra o motivo quando o servidor recusa (limite do plano, permissao...).
+  const run = async (work: () => Promise<void>, fallback: string) => {
+    setError('');
+    try { await work(); } catch (err) { setError(apiErrorMessage(err, fallback)); }
+  };
+
+  const handleCreate = () => run(async () => {
     if (!newInstanceName.trim()) return;
     await api.post('/instances', { name: newInstanceName, user_id: selectedUserId || null });
     setNewInstanceName('');
     setSelectedUserId('');
     fetchInstances();
-  };
+  }, 'Erro ao criar conexão.');
 
-  const handleConnect = async (instanceId: string) => {
+  const handleConnect = (instanceId: string) => run(async () => {
     await api.post(`/instances/${instanceId}/connect`);
     setQrInstanceId(instanceId);
-  };
+  }, 'Erro ao conectar.');
 
-  const handleDisconnect = async (instanceId: string) => {
+  const handleDisconnect = (instanceId: string) => run(async () => {
     await api.post(`/instances/${instanceId}/disconnect`);
     setQrInstanceId(null);
     fetchInstances();
-  };
+  }, 'Erro ao desconectar.');
 
-  const handleDelete = async (instanceId: string) => {
+  const handleDelete = (instanceId: string) => run(async () => {
     if (!confirm('Tem certeza que deseja excluir esta conexão?')) return;
     await api.delete(`/instances/${instanceId}`);
     setQrInstanceId(null);
     fetchInstances();
-  };
+  }, 'Erro ao excluir conexão.');
 
-  const handleAssignUser = async (instanceId: string, userId: string) => {
+  const handleAssignUser = (instanceId: string, userId: string) => run(async () => {
     await api.patch(`/instances/${instanceId}/assign`, { user_id: userId || null });
     fetchInstances();
-  };
+  }, 'Erro ao vincular conexão.');
 
   return (
     <div className="page">
       <h2 className="text-2xl font-bold mb-2">Conexões WhatsApp</h2>
       <p className="text-gray-400 mb-6">Cadastre e gerencie múltiplos chips de WhatsApp integrados ao CRM.</p>
+      {error && <p className="text-red-400 text-sm mb-4" role="alert">{error}</p>}
 
       {isManager && (
         <div className="mb-6">

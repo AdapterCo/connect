@@ -62,13 +62,16 @@ function startWorkers() {
   every(10000, 'Scheduler', () => schedulerService.checkScheduledMessages());
   every(60000, 'Payment reconciliation', () => billingService.reconcilePayments());
   every(60000, 'Billing', () => billingService.checkExpiredSubscriptions());
-  every(24 * 60 * 60 * 1000, 'Retention', async () => {
+  const retention = async () => {
     await require('./src/services/mediaStorageService').cleanOrphans();
     const result = await retentionService.applyRetentionPolicy();
     if (!result.skipped) {
       await Log.add(`Politica de retencao executada: ${JSON.stringify(result)}.`);
     }
-  });
+  };
+  every(24 * 60 * 60 * 1000, 'Retention', retention);
+  // Cada deploy reinicia o servidor: sem esta rodada a limpeza diaria quase nunca rodava.
+  setTimeout(() => retention().catch(err => console.error('[Retention boot]', err.code || err.name, err.message)), 10 * 60 * 1000).unref();
 }
 
 async function boot() {

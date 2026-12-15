@@ -3,6 +3,11 @@ version: '3.8'
 services:
   db:
     image: postgres:14-alpine
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${DB_PASSWORD:?Defina DB_PASSWORD no .env}
@@ -18,6 +23,11 @@ services:
 
   app:
     image: connect-app:latest
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     build: .
     environment:
       - PORT=3009

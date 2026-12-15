@@ -522,3 +522,28 @@ test('confirmation cannot report success when a newer claim prevents actual capt
   assert.equal(result.status, 'unavailable');
   assert.notEqual(db.chats[0].sales_reply_due_at, null);
 });
+
+test('outside store hours the lead waits in the queue and is offered when the store opens', async () => {
+  const night = new Date('2026-09-28T23:30:00Z'); // segunda 20h30 em Brasilia
+  const queued = await rotation.updateChat('chat1', { status: rotation.INTEREST }, 'c1', null, night);
+  assert.equal(queued.assigned_to, null);
+  assert.equal(queued.sales_reply_due_at, null);
+  assert.deepEqual(queued.queued_at, night);
+  await rotation.checkSalesRotation(new Date('2026-09-29T06:00:00Z')); // 3h: ninguem e notificado
+  assert.equal(db.chats[0].assigned_to, null);
+  assert.ok(db.chats[0].queued_at);
+  await rotation.checkSalesRotation(new Date('2026-09-29T12:00:00Z')); // terca 9h: oferecido
+  assert.ok(db.chats[0].assigned_to);
+  assert.equal(db.chats[0].queued_at, null);
+  assert.ok(db.chats[0].sales_reply_due_at);
+});
+
+test('an offer still unanswered when the store closes goes back to the queue without rotating or penalizing', async () => {
+  const offered = await rotation.updateChat('chat1', { status: rotation.INTEREST }, 'c1', null, new Date('2026-09-28T20:59:30Z')); // 17h59
+  assert.equal(offered.assigned_to, 's1');
+  const result = await rotation.rotateExpiredChat('chat1', 'c1', new Date('2026-09-28T21:00:31Z')); // 18h00
+  assert.equal(result.assigned_to, null);
+  assert.equal(result.sales_reply_due_at, null);
+  assert.ok(result.queued_at);
+  assert.equal(db.audit.filter(row => row.action === 'lead_missed').length, 0);
+});
