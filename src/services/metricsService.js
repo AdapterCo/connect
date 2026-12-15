@@ -6,7 +6,7 @@ async function getStatistics(companyId) {
     prisma.chat.groupBy({ by: ['status', 'sector', 'assigned_to'], where: { company_id: companyId }, _count: { _all: true } }),
     prisma.metric.groupBy({ by: ['type', 'is_ai', 'attendant_id'], where: { company_id: companyId }, _sum: { duration_seconds: true }, _count: { _all: true } }),
     prisma.message.groupBy({ by: ['sender_id'], where: { chat: { company_id: companyId }, sender: 'attendant', is_note: false }, _count: { _all: true } }),
-    prisma.user.findMany({ where: { company_id: companyId }, select: { id: true, name: true, role: true, status: true } }),
+    prisma.user.findMany({ where: { company_id: companyId, role: { not: 'removed' } }, select: { id: true, name: true, role: true, status: true } }),
     prisma.$queryRaw`SELECT TO_CHAR(m.timestamp, 'YYYY-MM-DD') AS day, m.sender, COUNT(*)::integer AS count
       FROM "Message" m JOIN "Chat" c ON c.id = m.chat_id
       WHERE c.company_id = ${companyId} AND m.timestamp >= ${since} AND (m.sender = 'client' OR (m.sender = 'attendant' AND m.is_note = false))

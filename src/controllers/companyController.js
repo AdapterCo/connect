@@ -10,7 +10,8 @@ async function getPlanInfo(req, res) {
         plan_relation: true,
         _count: {
           select: {
-            users: true,
+            // Removidos com historico nao ocupam vaga: mesma regra do cadastro.
+            users: { where: { role: { not: require('../models/User').REMOVED_ROLE } } },
             instances: true,
             chats: true,
             product_models: true
